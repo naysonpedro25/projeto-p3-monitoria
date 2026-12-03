@@ -2,20 +2,80 @@
 
 Central acadêmica para dúvidas e atendimentos de monitoria do Instituto de Computação. Next.js (App Router) com Server Actions; banco PostgreSQL com Prisma.
 
-## Desenvolvimento
+## Como rodar
 
-Precisa de Node.js, pnpm e Docker.
+### O que instalar antes
+
+- [Node.js](https://nodejs.org) 20 ou mais novo.
+- [pnpm](https://pnpm.io): `npm install -g pnpm`.
+- [Docker Desktop](https://www.docker.com/products/docker-desktop), aberto enquanto o projeto roda.
+
+### Primeira vez
+
+1. Baixe o código e entre na pasta:
+
+   ```sh
+   git clone https://github.com/naysonpedro25/projeto-p3-monitoria.git
+   cd projeto-p3-monitoria
+   ```
+
+2. Crie o arquivo `.env` a partir do exemplo (no PowerShell: `copy .env.example .env`):
+
+   ```sh
+   cp .env.example .env
+   ```
+
+   Troque o `SESSION_SECRET` por um valor aleatório. Para gerar um:
+
+   ```sh
+   node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+   ```
+
+3. Instale as dependências (também gera o Prisma Client):
+
+   ```sh
+   pnpm install
+   ```
+
+4. Suba o banco, crie as tabelas e carregue os dados iniciais (administrador e disciplinas):
+
+   ```sh
+   pnpm db:up
+   pnpm db:migrate
+   pnpm db:seed
+   ```
+
+5. Inicie a aplicação:
+
+   ```sh
+   pnpm dev
+   ```
+
+6. Abra `http://localhost:3000`. Entre como administrador (`admin@ufal.br`, senha `monitora123`) ou crie uma conta de aluno em **Criar conta**.
+
+### Nas próximas vezes
+
+Com o Docker Desktop aberto:
 
 ```sh
-cp .env.example .env   # conexão com o Postgres e segredo da sessão
-pnpm install           # também gera o Prisma Client
-pnpm db:up             # sobe o Postgres no Docker
-pnpm db:migrate        # cria as tabelas
-pnpm db:seed           # carrega os dados de demonstração
+pnpm db:up
 pnpm dev
 ```
 
-No `.env`, troque `SESSION_SECRET` por um valor aleatório (o comando para gerar está no `.env.example`). Para conferir a conexão com o banco: `http://localhost:3000/api/health`.
+### Ver os dados no banco
+
+```sh
+pnpm db:studio
+```
+
+Abre o Prisma Studio em `http://localhost:5555`. Depois de uma ação na aplicação, clique em atualizar (↻) para ver o registro novo.
+
+### Se algo der errado
+
+- **Erro de conexão com o banco:** o Docker Desktop está fechado ou o banco não subiu. Abra o Docker e rode `pnpm db:up`. Para conferir: `http://localhost:3000/api/health`.
+- **Porta 5432 em uso:** já existe outro PostgreSQL rodando na máquina. Pare esse serviço ou mude a porta no `docker-compose.yml` e no `DATABASE_URL` do `.env`.
+- **Porta 3000 em uso:** feche o outro `pnpm dev` que estiver aberto.
+- **Quer começar do zero:** `pnpm db:seed` apaga tudo e deixa só o administrador e as disciplinas.
 
 ## Scripts
 
