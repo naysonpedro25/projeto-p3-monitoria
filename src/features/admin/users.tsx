@@ -1,35 +1,22 @@
 import { useMemo, useState } from "react";
-import { DotsThree, UserGear } from "@phosphor-icons/react";
-import { RoleRequestFields, alternarId } from "@/components/common/role-request-fields";
+import Link from "next/link";
+import { DotsThree, UserPlus } from "@phosphor-icons/react";
 import { CLASSE_SELECT, Selecao } from "@/components/common/select-field";
 import { EmptyState, PageHeader, StatCard } from "@/components/shared-ui";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { normalizar } from "@/domain/format";
-import type { CargoUsuario, Id, Usuario } from "@/domain/types";
+import type { CargoUsuario } from "@/domain/types";
+import { adminPaths } from "@/lib/views";
 import { cn } from "@/lib/utils";
-import {
-  cargoDoUsuario,
-  disciplinasDoMonitor,
-  solicitacaoPendenteDoUsuario,
-  usuarioPorId,
-} from "@/services/selectors";
-import { alterarCargoDireto, definirAdmin, definirUsuarioAtivo } from "@/services/usuarios";
+import { cargoDoUsuario, disciplinasDoMonitor } from "@/services/selectors";
+import { definirUsuarioAtivo } from "@/actions/admin";
 import { useSessaoAtiva } from "@/store/monitoria-store";
 
 type RoleFilter = "todos" | CargoUsuario | "admin";
@@ -41,7 +28,6 @@ export function UsersView() {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState<RoleFilter>("todos");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("todos");
-  const [editing, setEditing] = useState<Id | null>(null);
 
   const total = db.usuarios.length;
   const active = db.usuarios.filter((u) => u.ativo).length;
@@ -67,7 +53,15 @@ export function UsersView() {
       <PageHeader
         eyebrow="Administração"
         title="Usuários"
-        text="Gerencie contas, cargos e acessos da central de monitoria."
+        text="Gerencie contas e acessos da central de monitoria."
+        action={
+          <Button asChild variant="outline">
+            <Link href={adminPaths.monitores}>
+              <UserPlus aria-hidden="true" />
+              Adicionar monitor
+            </Link>
+          </Button>
+        }
       />
 
       <div className="mb-9 grid divide-y divide-border border-y border-border sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">
@@ -122,7 +116,6 @@ export function UsersView() {
           {list.map((u) => {
             const role = cargoDoUsuario(db, u.id);
             const isMe = u.id === me.id;
-            const pending = solicitacaoPendenteDoUsuario(db, u.id);
             return (
               <li
                 key={u.id}
@@ -143,24 +136,19 @@ export function UsersView() {
                     {u.curso ? ` · ${u.curso}` : ""}
                   </p>
                   <p className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-                    <span
-                      className={cn(
-                        "rounded-full px-2 py-0.5 font-semibold",
-                        role === "monitor"
-                          ? "bg-primary-soft text-primary"
-                          : "bg-muted text-foreground",
-                      )}
-                    >
-                      {role === "monitor" ? "Monitor" : "Aluno"}
-                    </span>
+                    {!u.admin && (
+                      <span className="rounded-full bg-muted px-2 py-0.5 font-semibold text-foreground">
+                        Aluno
+                      </span>
+                    )}
+                    {role === "monitor" && (
+                      <span className="rounded-full bg-primary-soft px-2 py-0.5 font-semibold text-primary">
+                        Monitor
+                      </span>
+                    )}
                     {u.admin && (
                       <span className="rounded-full bg-info-soft px-2 py-0.5 font-semibold text-info">
                         Administrador
-                      </span>
-                    )}
-                    {pending && (
-                      <span className="rounded-full bg-warning-soft px-2 py-0.5 font-semibold text-warning">
-                        Pedido pendente
                       </span>
                     )}
                     <span
@@ -181,15 +169,6 @@ export function UsersView() {
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!u.ativo || isMe}
-                    onClick={() => setEditing(u.id)}
-                  >
-                    <UserGear aria-hidden="true" />
-                    Alterar cargo
-                  </Button>
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <Button variant="ghost" size="icon" aria-label={`Mais ações para ${u.nome}`}>
@@ -200,8 +179,8 @@ export function UsersView() {
                       <DropdownMenuItem
                         disabled={isMe}
                         onSelect={() =>
-                          executar(
-                            (state) => definirUsuarioAtivo(state, me.id, u.id, !u.ativo),
+                          void executar(
+                            () => definirUsuarioAtivo(u.id, !u.ativo),
                             u.ativo
                               ? `Conta de ${u.nome} desativada.`
                               : `Conta de ${u.nome} reativada.`,
@@ -209,20 +188,6 @@ export function UsersView() {
                         }
                       >
                         {u.ativo ? "Desativar conta" : "Reativar conta"}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem
-                        disabled={isMe && u.admin}
-                        onSelect={() =>
-                          executar(
-                            (state) => definirAdmin(state, me.id, u.id, !u.admin),
-                            u.admin
-                              ? `${u.nome} não é mais administrador.`
-                              : `${u.nome} agora é administrador.`,
-                          )
-                        }
-                      >
-                        {u.admin ? "Retirar acesso de administrador" : "Tornar administrador"}
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -232,87 +197,6 @@ export function UsersView() {
           })}
         </ul>
       )}
-
-      {editing !== null && <ChangeRoleDialog userId={editing} onClose={() => setEditing(null)} />}
     </>
-  );
-}
-
-function ChangeRoleDialog({ userId, onClose }: { userId: Id; onClose: () => void }) {
-  const { db, usuario: me, executar } = useSessaoAtiva();
-  const target: Usuario | undefined = usuarioPorId(db, userId);
-  const currentRole = cargoDoUsuario(db, userId);
-  const [role, setRole] = useState<CargoUsuario>(currentRole === "aluno" ? "monitor" : "aluno");
-  const [subjectIds, setSubjectIds] = useState<Id[]>(() =>
-    disciplinasDoMonitor(db, userId).map((d) => d.id),
-  );
-  if (!target) return null;
-  const pending = solicitacaoPendenteDoUsuario(db, userId);
-
-  const confirm = () => {
-    const ok = executar(
-      (state) => alterarCargoDireto(state, me.id, userId, role, subjectIds),
-      `${target.nome} agora é ${role}.`,
-    );
-    if (ok) onClose();
-  };
-
-  return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>Alterar cargo de {target.nome}</DialogTitle>
-          <DialogDescription>
-            Cargo atual: <strong>{currentRole}</strong>. Como administrador, a sua confirmação
-            valida a mudança imediatamente.
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className="grid grid-cols-2 gap-3">
-          {(["aluno", "monitor"] as const).map((option) => (
-            <button
-              key={option}
-              type="button"
-              onClick={() => setRole(option)}
-              aria-pressed={role === option}
-              className={cn(
-                "h-12 rounded-md border bg-background text-sm font-semibold capitalize transition-colors",
-                role === option
-                  ? "border-primary text-primary"
-                  : "text-foreground hover:border-primary/40",
-              )}
-            >
-              {option}
-            </button>
-          ))}
-        </div>
-
-        {role === "monitor" && (
-          <RoleRequestFields
-            disciplinas={db.disciplinas.filter((d) => d.ativa)}
-            selecionadas={subjectIds}
-            aoAlternar={(id) => setSubjectIds((l) => alternarId(l, id))}
-          />
-        )}
-        {role === "aluno" && currentRole === "monitor" && (
-          <p className="text-sm text-muted-foreground">
-            Os chamados em aberto deste monitor serão repassados a outro monitor da disciplina (ou
-            voltam à fila geral) e as aulas futuras serão canceladas.
-          </p>
-        )}
-        {pending && (
-          <p className="text-sm text-warning">
-            Há uma solicitação pendente deste usuário; ela será encerrada por esta alteração.
-          </p>
-        )}
-
-        <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Cancelar
-          </Button>
-          <Button onClick={confirm}>Confirmar alteração</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   );
 }

@@ -5,7 +5,6 @@ import { MonitorDashboard } from "./dashboard";
 import { QueueView } from "./queue";
 import { MonitorClasses } from "./classes";
 import { useSuggestedTopic } from "./suggested-topic";
-import { RoleView } from "@/features/profile/role";
 import { monitorPaths, type MonitorView } from "@/lib/views";
 
 export function MonitorDashboardRoute() {
@@ -36,8 +35,4 @@ export function MonitorClassesRoute() {
       createClassFromTopic={sugerirTopico}
     />
   );
-}
-
-export function MonitorRoleRoute() {
-  return <RoleView />;
 }

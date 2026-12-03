@@ -6,7 +6,6 @@ import { ArchiveView } from "./archive";
 import { NewQuestion } from "./new-question";
 import { MyQuestions } from "./my-questions";
 import { CollectiveClasses } from "./classes";
-import { RoleView } from "@/features/profile/role";
 import { studentPaths, type StudentView } from "@/lib/views";
 
 function useStudentNavigation() {
@@ -33,8 +32,4 @@ export function MyQuestionsRoute() {
 
 export function StudentClassesRoute() {
   return <CollectiveClasses />;
-}
-
-export function StudentRoleRoute() {
-  return <RoleView />;
 }

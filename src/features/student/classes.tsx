@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import { formatClassDate, formatClassTime } from "@/lib/class-format";
 import { EmptyState, PageHeader } from "@/components/shared-ui";
 import { nomeCurto } from "@/domain/format";
-import { confirmarPresenca, removerPresenca } from "@/services/monitoria";
+import { confirmarPresenca, removerPresenca } from "@/actions/aulas";
 import {
   alunoConfirmou,
   alunoConvidado,
@@ -18,14 +18,11 @@ import {
   confirmadosDaAula,
   nomeDisciplina,
   nomeUsuario,
-  reservaAtiva,
-  rotuloSala,
-  salaPorId,
 } from "@/services/selectors";
 import { useSessaoAtiva } from "@/store/monitoria-store";
 
 export function CollectiveClasses() {
-  const { db, usuario, executar, executarSimples } = useSessaoAtiva();
+  const { db, usuario, executar, ocupado } = useSessaoAtiva();
   const classes = aulasAbertas(db, new Date());
 
   return (
@@ -41,21 +38,15 @@ export function CollectiveClasses() {
           const invited = alunoConvidado(db, item.id, usuario.id);
           const count = confirmadosDaAula(db, item.id);
           const ready = count >= item.minimoConfirmados;
-          const booking = reservaAtiva(db, item.id);
-          const room = booking ? salaPorId(db, booking.salaId) : undefined;
-          const roomConfirmed = booking?.status === "confirmada";
           const toggle = () => {
             if (joined) {
-              executarSimples(
-                (state) => removerPresenca(state, item.id, usuario.id),
-                "Presença removida.",
-              );
+              void executar(() => removerPresenca(item.id), "Presença removida.");
             } else {
-              executar(
-                (state) => confirmarPresenca(state, item.id, usuario.id),
+              void executar(
+                () => confirmarPresenca(item.id),
                 (v) =>
-                  v.salaConfirmada
-                    ? "Presença confirmada! A sala está reservada."
+                  v.aulaConfirmada
+                    ? "Presença confirmada! A aula atingiu o mínimo e está confirmada."
                     : "Presença confirmada.",
               );
             }
@@ -89,7 +80,7 @@ export function CollectiveClasses() {
                   </span>
                   <span className="inline-flex items-center gap-2">
                     <BookOpen aria-hidden="true" />
-                    {roomConfirmed ? rotuloSala(room) : "Sala reservada ao atingir o mínimo"}
+                    {item.local}
                   </span>
                   <span className="inline-flex items-center gap-2">
                     <Users aria-hidden="true" />
@@ -115,7 +106,7 @@ export function CollectiveClasses() {
                 {ready && (
                   <span className="flex items-center gap-2 text-sm font-semibold text-success">
                     <CheckCircle2 aria-hidden="true" />
-                    {roomConfirmed ? "Sala reservada" : "Mínimo atingido"}
+                    {item.status === "confirmada" ? "Aula confirmada" : "Mínimo atingido"}
                   </span>
                 )}
                 <Button
@@ -123,6 +114,7 @@ export function CollectiveClasses() {
                   variant={joined ? "secondary" : "default"}
                   aria-pressed={joined}
                   className="w-full md:w-auto"
+                  disabled={ocupado}
                   onClick={toggle}
                 >
                   {joined ? (

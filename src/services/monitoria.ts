@@ -15,8 +15,8 @@ import type {
   Id,
   PerfilAcesso,
   Resposta,
-  ReservaSala,
   SugestaoAcervo,
+  Topico,
   Usuario,
 } from "@/domain/types";
 import {
@@ -26,9 +26,7 @@ import {
   disciplinaPorId,
   monitorAtivoNaDisciplina,
   monitoresDaDisciplina,
-  reservaAtiva,
-  salaPorId,
-  topicoPorId,
+  topicoPorNome,
   vinculosAtivos,
 } from "./selectors";
 
@@ -63,6 +61,9 @@ export function autenticar(db: Db, email: string, perfil: PerfilAcesso): Usuario
   if (!usuario)
     throw new ServiceError("E-mail não cadastrado na central de monitoria. Crie sua conta.");
   exigir(usuario.ativo, "Esta conta está desativada. Procure a secretaria para reativá-la.");
+  if (perfil !== "admin") {
+    exigir(!usuario.admin, "Contas de administrador entram só pelo perfil Administrador.");
+  }
   if (perfil === "monitor") {
     exigir(
       vinculosAtivos(db, usuario.id).length > 0,
@@ -140,19 +141,20 @@ export interface SugestaoCalculada {
  */
 export function sugerirAcervo(
   db: Db,
-  entrada: { disciplinaId: Id; topicoId: Id; texto: string },
+  entrada: { disciplinaId: Id; topicoNome: string; texto: string },
   limite = 3,
   minimo = 25,
 ): SugestaoCalculada[] {
   const digitadas = palavras(entrada.texto);
   if (digitadas.size === 0) return [];
+  const topicoId = topicoPorNome(db, entrada.disciplinaId, entrada.topicoNome)?.id ?? null;
   return db.acervo
     .filter((item) => item.disciplinaId === entrada.disciplinaId)
     .map((item) => {
       const doItem = palavras(`${item.titulo} ${item.conteudo}`);
       const comuns = [...digitadas].filter((p) => doItem.has(p)).length;
       const cobertura = comuns / digitadas.size;
-      const mesmoTopico = item.topicoId === entrada.topicoId ? 1 : 0;
+      const mesmoTopico = item.topicoId === topicoId ? 1 : 0;
       const bruto = comuns > 0 ? 0.75 * cobertura + 0.25 * mesmoTopico : 0;
       return { acervoItemId: item.id, similaridade: Math.min(98, Math.round(bruto * 100)) };
     })
@@ -187,10 +189,30 @@ export function resolverPeloAcervo(
 
 /* ------------------------------ dúvidas ------------------------------ */
 
+export const TAMANHO_MAXIMO_TOPICO = 80;
+
+/**
+ * Devolve o tópico da disciplina com esse nome (ignorando maiúsculas e acentos) ou cria um novo.
+ * Os tópicos são criados por quem usa o sistema: o aluno ao perguntar, o monitor ao criar uma aula.
+ */
+export function garantirTopico(db: Db, disciplinaId: Id, nome: string): Resultado<Topico> {
+  const limpo = nome.trim().replace(/\s+/g, " ");
+  exigir(limpo.length > 0, "Informe o tópico.");
+  exigir(
+    limpo.length <= TAMANHO_MAXIMO_TOPICO,
+    `O tópico pode ter até ${TAMANHO_MAXIMO_TOPICO} caracteres.`,
+  );
+  const existente = topicoPorNome(db, disciplinaId, limpo);
+  if (existente) return { db, valor: existente };
+  const topico: Topico = { id: proximoId(db.topicos), disciplinaId, nome: limpo };
+  return { db: { ...db, topicos: [...db.topicos, topico] }, valor: topico };
+}
+
 export interface NovaDuvida {
   alunoId: Id;
   disciplinaId: Id;
-  topicoId: Id;
+  /** Digitado pelo aluno; um nome novo cria o tópico na disciplina. */
+  topicoNome: string;
   titulo: string;
   descricao: string;
   /** Sugestões que estavam na tela quando o aluno enviou (ficam ligadas à dúvida). */
@@ -219,11 +241,9 @@ export function criarDuvida(
   exigir(entrada.descricao.trim().length > 0, "Descreva sua dúvida.");
   const disciplina = disciplinaPorId(db, entrada.disciplinaId);
   exigir(disciplina?.ativa === true, "Disciplina inválida ou inativa.");
-  const topico = topicoPorId(db, entrada.topicoId);
-  exigir(
-    topico?.disciplinaId === entrada.disciplinaId,
-    "O tópico não pertence à disciplina escolhida.",
-  );
+  const comTopico = garantirTopico(db, entrada.disciplinaId, entrada.topicoNome);
+  db = comTopico.db;
+  const topico = comTopico.valor;
 
   const monitor = escolherMonitorMenorCarga(db, entrada.disciplinaId, [entrada.alunoId]);
   const instante = agora.toISOString();
@@ -231,7 +251,7 @@ export function criarDuvida(
     id: proximoId(db.duvidas),
     alunoId: entrada.alunoId,
     disciplinaId: entrada.disciplinaId,
-    topicoId: entrada.topicoId,
+    topicoId: topico.id,
     monitorId: monitor?.id ?? null,
     titulo: entrada.titulo.trim(),
     descricao: entrada.descricao.trim(),
@@ -408,68 +428,89 @@ export function responderDuvida(
 
 /* ------------------------------ aulas coletivas ------------------------------ */
 
-export interface NovaAula {
-  monitorId: Id;
-  disciplinaId: Id;
-  topicoId: Id;
+export const TAMANHO_MAXIMO_LOCAL = 120;
+
+/** Campos que o monitor preenche na aula (na criação e na edição). */
+interface DadosAula {
   tema: string;
   descricao: string;
+  /** Onde a aula acontece, digitado pelo monitor. A reserva é feita no sistema do instituto. */
+  local: string;
   data: string;
   horaInicio: string;
   horaFim: string;
   minimoConfirmados: number;
-  salaId: Id;
 }
 
-/** Cria a aula, reserva a sala (pendente) e convida os alunos que perguntaram sobre o tópico. */
+export interface NovaAula extends DadosAula {
+  monitorId: Id;
+  disciplinaId: Id;
+  /** Digitado pelo monitor; um nome novo cria o tópico na disciplina. */
+  topicoNome: string;
+}
+
+export type EdicaoAula = DadosAula;
+
+const limparLocal = (local: string) => local.trim().replace(/\s+/g, " ");
+
+/** Validações comuns à criação e à edição. `ignorarAulaId` é a própria aula, na edição. */
+function validarDadosAula(
+  db: Db,
+  monitorId: Id,
+  dados: DadosAula,
+  agora: Date,
+  ignorarAulaId: Id | null,
+): void {
+  exigir(dados.tema.trim().length > 0, "Informe o tema da aula.");
+  const local = limparLocal(dados.local);
+  exigir(local.length > 0, "Informe o local da aula.");
+  exigir(
+    local.length <= TAMANHO_MAXIMO_LOCAL,
+    `O local pode ter até ${TAMANHO_MAXIMO_LOCAL} caracteres.`,
+  );
+  exigir(dados.data >= dataIso(agora), "Escolha uma data a partir de hoje.");
+  exigir(dados.horaFim > dados.horaInicio, "O horário de término deve ser depois do início.");
+  exigir(dados.minimoConfirmados > 0, "O mínimo de confirmados deve ser maior que zero.");
+
+  const ativasNoDia = db.aulas.filter(
+    (a) =>
+      a.id !== ignorarAulaId &&
+      a.status !== "cancelada" &&
+      a.data === dados.data &&
+      sobrepoe(a.horaInicio, a.horaFim, dados.horaInicio, dados.horaFim),
+  );
+  exigir(
+    !ativasNoDia.some((a) => a.monitorId === monitorId),
+    "Você já tem uma aula neste horário.",
+  );
+  exigir(
+    !ativasNoDia.some((a) => normalizar(a.local) === normalizar(local)),
+    `Já existe outra aula em "${local}" neste horário.`,
+  );
+}
+
+/** Cria a aula e convida os alunos que perguntaram sobre o tópico. */
 export function criarAulaColetiva(
   db: Db,
   entrada: NovaAula,
   agora: Date = new Date(),
-): Resultado<{ aula: AulaColetiva; reserva: ReservaSala; convidados: number }> {
+): Resultado<{ aula: AulaColetiva; convidados: number }> {
   exigir(
     monitorAtivoNaDisciplina(db, entrada.monitorId, entrada.disciplinaId),
     "Só monitores ativos da disciplina podem organizar aulas.",
   );
-  exigir(
-    topicoPorId(db, entrada.topicoId)?.disciplinaId === entrada.disciplinaId,
-    "O tópico não pertence à disciplina.",
-  );
-  exigir(entrada.tema.trim().length > 0, "Informe o tema da aula.");
-  exigir(entrada.data >= dataIso(agora), "Escolha uma data a partir de hoje.");
-  exigir(entrada.horaFim > entrada.horaInicio, "O horário de término deve ser depois do início.");
-  exigir(entrada.minimoConfirmados > 0, "O mínimo de confirmados deve ser maior que zero.");
-  const sala = salaPorId(db, entrada.salaId);
-  exigir(sala?.ativa === true, "Escolha uma sala disponível.");
-  if (!sala) throw new ServiceError("Escolha uma sala disponível.");
-  exigir(
-    sala.capacidade >= entrada.minimoConfirmados,
-    `A ${sala.nome} comporta no máximo ${sala.capacidade} pessoas.`,
-  );
-
-  const conflitoMonitor = db.aulas.some(
-    (a) =>
-      a.monitorId === entrada.monitorId &&
-      a.status !== "cancelada" &&
-      a.data === entrada.data &&
-      sobrepoe(a.horaInicio, a.horaFim, entrada.horaInicio, entrada.horaFim),
-  );
-  exigir(!conflitoMonitor, "Você já tem uma aula neste horário.");
-  const conflitoSala = db.reservas.some(
-    (r) =>
-      r.salaId === entrada.salaId &&
-      r.status !== "cancelada" &&
-      r.data === entrada.data &&
-      sobrepoe(r.horaInicio, r.horaFim, entrada.horaInicio, entrada.horaFim),
-  );
-  exigir(!conflitoSala, `A ${sala.nome} já está reservada neste horário.`);
+  validarDadosAula(db, entrada.monitorId, entrada, agora, null);
+  const comTopico = garantirTopico(db, entrada.disciplinaId, entrada.topicoNome);
+  const base = comTopico.db;
+  const topico = comTopico.valor;
 
   const instante = agora.toISOString();
   const aula: AulaColetiva = {
-    id: proximoId(db.aulas),
+    id: proximoId(base.aulas),
     disciplinaId: entrada.disciplinaId,
-    topicoId: entrada.topicoId,
+    topicoId: topico.id,
     monitorId: entrada.monitorId,
+    local: limparLocal(entrada.local),
     tema: entrada.tema.trim(),
     descricao: entrada.descricao.trim() || null,
     data: entrada.data,
@@ -479,23 +520,14 @@ export function criarAulaColetiva(
     status: "aberta",
     criadaEm: instante,
   };
-  const reserva: ReservaSala = {
-    id: proximoId(db.reservas),
-    salaId: entrada.salaId,
-    aulaId: aula.id,
-    data: aula.data,
-    horaInicio: aula.horaInicio,
-    horaFim: aula.horaFim,
-    status: "pendente",
-  };
   const interessados = [
     ...new Set(
-      db.duvidas
-        .filter((d) => d.topicoId === entrada.topicoId && d.alunoId !== entrada.monitorId)
+      base.duvidas
+        .filter((d) => d.topicoId === topico.id && d.alunoId !== entrada.monitorId)
         .map((d) => d.alunoId),
     ),
   ];
-  let proxConvite = proximoId(db.convites);
+  let proxConvite = proximoId(base.convites);
   const convites = interessados.map((alunoId) => ({
     id: proxConvite++,
     aulaId: aula.id,
@@ -503,21 +535,20 @@ export function criarAulaColetiva(
     enviadoEm: instante,
   }));
   return {
-    db: {
-      ...db,
-      aulas: [...db.aulas, aula],
-      reservas: [...db.reservas, reserva],
-      convites: [...db.convites, ...convites],
-    },
-    valor: { aula, reserva, convidados: convites.length },
+    db: { ...base, aulas: [...base.aulas, aula], convites: [...base.convites, ...convites] },
+    valor: { aula, convidados: convites.length },
   };
 }
 
-export function cancelarAula(db: Db, aulaId: Id, monitorId: Id): Db {
+function aulaDoOrganizador(db: Db, aulaId: Id, monitorId: Id, acao: string): AulaColetiva {
   const aula = db.aulas.find((a) => a.id === aulaId);
-  exigir(aula !== undefined, "Aula não encontrada.");
   if (!aula) throw new ServiceError("Aula não encontrada.");
-  exigir(aula.monitorId === monitorId, "Só o organizador pode cancelar a aula.");
+  exigir(aula.monitorId === monitorId, `Só o organizador pode ${acao} a aula.`);
+  return aula;
+}
+
+export function cancelarAula(db: Db, aulaId: Id, monitorId: Id): Db {
+  const aula = aulaDoOrganizador(db, aulaId, monitorId, "cancelar");
   exigir(
     aula.status === "aberta" || aula.status === "confirmada",
     "Esta aula não pode mais ser cancelada.",
@@ -525,13 +556,59 @@ export function cancelarAula(db: Db, aulaId: Id, monitorId: Id): Db {
   return {
     ...db,
     aulas: db.aulas.map((a) => (a.id === aulaId ? { ...a, status: "cancelada" as const } : a)),
-    reservas: db.reservas.map((r) =>
-      r.aulaId === aulaId ? { ...r, status: "cancelada" as const } : r,
-    ),
   };
 }
 
-/** Sala confirmada ao atingir o mínimo; volta a pendente se cair abaixo. */
+/**
+ * O organizador altera uma aula aberta ou confirmada. Disciplina e tópico não mudam (os convites
+ * foram feitos por tópico). Se a data ou o horário mudar, as presenças são apagadas e os alunos
+ * confirmam de novo.
+ */
+export function editarAula(
+  db: Db,
+  aulaId: Id,
+  monitorId: Id,
+  entrada: EdicaoAula,
+  agora: Date = new Date(),
+): Resultado<{ presencasApagadas: number }> {
+  const aula = aulaDoOrganizador(db, aulaId, monitorId, "editar");
+  exigir(
+    aula.status === "aberta" || aula.status === "confirmada",
+    "Esta aula não pode mais ser editada.",
+  );
+  validarDadosAula(db, monitorId, entrada, agora, aulaId);
+
+  const mudouHorario =
+    aula.data !== entrada.data ||
+    aula.horaInicio !== entrada.horaInicio ||
+    aula.horaFim !== entrada.horaFim;
+  const presencas = mudouHorario ? db.presencas.filter((p) => p.aulaId !== aulaId) : db.presencas;
+
+  const editado: Db = {
+    ...db,
+    aulas: db.aulas.map((a) =>
+      a.id === aulaId
+        ? {
+            ...a,
+            local: limparLocal(entrada.local),
+            tema: entrada.tema.trim(),
+            descricao: entrada.descricao.trim() || null,
+            data: entrada.data,
+            horaInicio: entrada.horaInicio,
+            horaFim: entrada.horaFim,
+            minimoConfirmados: entrada.minimoConfirmados,
+          }
+        : a,
+    ),
+    presencas,
+  };
+  return {
+    db: sincronizarAula(editado, aulaId),
+    valor: { presencasApagadas: db.presencas.length - presencas.length },
+  };
+}
+
+/** A aula fica confirmada ao atingir o mínimo de presenças e volta a aberta se cair abaixo. */
 function sincronizarAula(db: Db, aulaId: Id): Db {
   const aula = db.aulas.find((a) => a.id === aulaId);
   if (!aula || (aula.status !== "aberta" && aula.status !== "confirmada")) return db;
@@ -543,11 +620,6 @@ function sincronizarAula(db: Db, aulaId: Id): Db {
         ? { ...a, status: atingiu ? ("confirmada" as const) : ("aberta" as const) }
         : a,
     ),
-    reservas: db.reservas.map((r) =>
-      r.aulaId === aulaId && r.status !== "cancelada"
-        ? { ...r, status: atingiu ? ("confirmada" as const) : ("pendente" as const) }
-        : r,
-    ),
   };
 }
 
@@ -556,9 +628,8 @@ export function confirmarPresenca(
   aulaId: Id,
   alunoId: Id,
   agora: Date = new Date(),
-): Resultado<{ salaConfirmada: boolean }> {
+): Resultado<{ aulaConfirmada: boolean }> {
   const aula = db.aulas.find((a) => a.id === aulaId);
-  exigir(aula !== undefined, "Aula não encontrada.");
   if (!aula) throw new ServiceError("Aula não encontrada.");
   exigir(
     aula.status === "aberta" || aula.status === "confirmada",
@@ -567,9 +638,6 @@ export function confirmarPresenca(
   exigir(aula.data >= dataIso(agora), "Esta aula já aconteceu.");
   exigir(aula.monitorId !== alunoId, "Você organiza esta aula.");
   exigir(!alunoConfirmou(db, aulaId, alunoId), "Você já confirmou presença nesta aula.");
-  const reserva = reservaAtiva(db, aulaId);
-  const sala = reserva ? salaPorId(db, reserva.salaId) : undefined;
-  if (sala) exigir(confirmadosDaAula(db, aulaId) < sala.capacidade, `A ${sala.nome} está lotada.`);
   const presenca = {
     id: proximoId(db.presencas),
     aulaId,
@@ -579,7 +647,9 @@ export function confirmarPresenca(
   const sincronizado = sincronizarAula({ ...db, presencas: [...db.presencas, presenca] }, aulaId);
   return {
     db: sincronizado,
-    valor: { salaConfirmada: reservaAtiva(sincronizado, aulaId)?.status === "confirmada" },
+    valor: {
+      aulaConfirmada: sincronizado.aulas.find((a) => a.id === aulaId)?.status === "confirmada",
+    },
   };
 }
 

@@ -9,7 +9,6 @@ import {
   nomeDisciplina,
   nomeUsuario,
   proximaMonitoria,
-  rotuloSala,
 } from "@/services/selectors";
 import { useSessaoAtiva } from "@/store/monitoria-store";
 
@@ -42,17 +41,9 @@ export function StudentDashboard({ setView }: { setView: (view: StudentView) => 
         <StatCard
           label="Próxima monitoria"
           value={
-            next
-              ? `${formatClassDate(next.aula.data)} · ${formatClassTime(next.aula.horaInicio)}`
-              : "Nenhuma"
+            next ? `${formatClassDate(next.data)} · ${formatClassTime(next.horaInicio)}` : "Nenhuma"
           }
-          note={
-            next
-              ? next.sala
-                ? rotuloSala(next.sala)
-                : "Sala será confirmada"
-              : "Confirme presença em uma aula coletiva"
-          }
+          note={next ? next.local : "Confirme presença em uma aula coletiva"}
         />
       </div>
       <section className="grid gap-10 lg:grid-cols-[1.35fr_.65fr]">

@@ -1,0 +1,257 @@
+// Modelo relacional do Monitora IC (ver docs/modelo-relacional.md).
+// Tabelas e colunas em snake_case no banco; modelos e campos em camelCase no código,
+// iguais aos tipos de src/domain/types.ts.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum StatusDuvida {
+  pendente
+  em_atendimento
+  respondida
+
+  @@map("status_duvida")
+}
+
+enum StatusAula {
+  aberta
+  confirmada
+  realizada
+  cancelada
+
+  @@map("status_aula")
+}
+
+enum TipoAtribuicao {
+  automatica
+  reatribuicao
+
+  @@map("tipo_atribuicao")
+}
+
+/// Toda conta. `admin` dá acesso ao painel de administração.
+model Usuario {
+  id    Int     @id @default(autoincrement())
+  nome  String
+  /// Sempre em minúsculas (os serviços normalizam antes de gravar).
+  email String  @unique
+  /// Hash bcrypt da senha. Nunca sai do servidor: `carregarDb()` não lê esta coluna.
+  senhaHash String @map("senha_hash")
+  admin Boolean @default(false)
+  ativo Boolean @default(true)
+
+  aluno             Aluno?
+  atribuicoesFeitas AtribuicaoDuvida[] @relation("AtribuidoPor")
+
+  @@map("usuario")
+}
+
+/// Usuário que é aluno. A chave é o próprio id do usuário.
+model Aluno {
+  usuarioId Int     @id @map("usuario_id")
+  curso     String?
+
+  usuario   Usuario        @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  monitor   Monitor?
+  duvidas   Duvida[]
+  presencas Presenca[]
+  convites  ConviteAula[]
+
+  @@map("aluno")
+}
+
+/// Aluno que é (ou já foi) monitor. A chave é o id do aluno, então todo monitor continua sendo aluno.
+/// Quem é monitor agora é decidido pelos vínculos ativos em `monitor_disciplina`.
+model Monitor {
+  alunoId Int @id @map("aluno_id")
+
+  aluno            Aluno               @relation(fields: [alunoId], references: [usuarioId], onDelete: Cascade)
+  disciplinas      MonitorDisciplina[]
+  duvidasAtendidas Duvida[]
+  atribuicoes      AtribuicaoDuvida[]
+  respostas        Resposta[]
+  aulas            AulaColetiva[]
+
+  @@map("monitor")
+}
+
+model Disciplina {
+  id     Int     @id @default(autoincrement())
+  codigo String? @unique
+  nome   String
+  ativa  Boolean @default(true)
+
+  topicos  Topico[]
+  monitores MonitorDisciplina[]
+
+  @@map("disciplina")
+}
+
+/// Assunto de uma disciplina. Criado pelo aluno ao abrir a dúvida (ou pelo monitor ao criar uma
+/// aula) quando o nome ainda não existe na disciplina.
+model Topico {
+  id           Int    @id @default(autoincrement())
+  disciplinaId Int    @map("disciplina_id")
+  nome         String
+
+  disciplina Disciplina     @relation(fields: [disciplinaId], references: [id])
+  duvidas    Duvida[]
+  acervo     AcervoItem[]
+  aulas      AulaColetiva[]
+
+  @@unique([disciplinaId, nome])
+  @@map("topico")
+}
+
+/// Em quais disciplinas cada monitor atua, por período. O administrador cria e desativa os vínculos.
+model MonitorDisciplina {
+  id           Int     @id @default(autoincrement())
+  monitorId    Int     @map("monitor_id")
+  disciplinaId Int     @map("disciplina_id")
+  periodo      String
+  ativo        Boolean @default(true)
+
+  monitor    Monitor    @relation(fields: [monitorId], references: [alunoId])
+  disciplina Disciplina @relation(fields: [disciplinaId], references: [id])
+
+  @@unique([monitorId, disciplinaId, periodo])
+  @@index([disciplinaId, ativo])
+  @@map("monitor_disciplina")
+}
+
+/// Pergunta de um aluno. Sem monitor (`monitor_id` nulo), fica na fila geral.
+/// Uma restrição CHECK na migração impede que o monitor seja o próprio aluno.
+model Duvida {
+  id           Int          @id @default(autoincrement())
+  alunoId      Int          @map("aluno_id")
+  monitorId    Int?         @map("monitor_id")
+  topicoId     Int          @map("topico_id")
+  titulo       String
+  descricao    String
+  status       StatusDuvida @default(pendente)
+  criadaEm     DateTime     @default(now()) @map("criada_em")
+  atualizadaEm DateTime     @default(now()) @map("atualizada_em")
+
+  aluno       Aluno              @relation(fields: [alunoId], references: [usuarioId])
+  monitor     Monitor?           @relation(fields: [monitorId], references: [alunoId])
+  topico      Topico             @relation(fields: [topicoId], references: [id])
+  resposta    Resposta?
+  atribuicoes AtribuicaoDuvida[]
+
+  @@index([alunoId])
+  @@index([monitorId, status])
+  @@map("duvida")
+}
+
+/// Histórico de quem recebeu cada dúvida (atribuição automática ou reatribuição).
+/// O painel do monitor usa para mostrar as novas atribuições das últimas 24 horas.
+model AtribuicaoDuvida {
+  id             Int            @id @default(autoincrement())
+  duvidaId       Int            @map("duvida_id")
+  monitorId      Int            @map("monitor_id")
+  /// Nulo quando a atribuição foi automática.
+  atribuidoPorId Int?           @map("atribuido_por_id")
+  tipo           TipoAtribuicao
+  atribuidaEm    DateTime       @default(now()) @map("atribuida_em")
+
+  duvida       Duvida   @relation(fields: [duvidaId], references: [id], onDelete: Cascade)
+  monitor      Monitor  @relation(fields: [monitorId], references: [alunoId])
+  atribuidoPor Usuario? @relation("AtribuidoPor", fields: [atribuidoPorId], references: [id])
+
+  @@index([monitorId, atribuidaEm])
+  @@map("atribuicao_duvida")
+}
+
+/// Resposta do monitor. No máximo uma por dúvida.
+model Resposta {
+  id               Int      @id @default(autoincrement())
+  duvidaId         Int      @unique @map("duvida_id")
+  monitorId        Int      @map("monitor_id")
+  texto            String
+  codigo           String?
+  publicarNoAcervo Boolean  @default(true) @map("publicar_no_acervo")
+  respondidaEm     DateTime @default(now()) @map("respondida_em")
+
+  duvida     Duvida      @relation(fields: [duvidaId], references: [id], onDelete: Cascade)
+  monitor    Monitor     @relation(fields: [monitorId], references: [alunoId])
+  acervoItem AcervoItem?
+
+  @@map("resposta")
+}
+
+/// Resposta pública para consulta. Sem `resposta_id`, veio de um semestre anterior.
+model AcervoItem {
+  id          Int      @id @default(autoincrement())
+  topicoId    Int      @map("topico_id")
+  respostaId  Int?     @unique @map("resposta_id")
+  titulo      String
+  conteudo    String
+  codigo      String?
+  periodo     String?
+  publicadoEm DateTime @default(now()) @map("publicado_em")
+
+  topico   Topico    @relation(fields: [topicoId], references: [id])
+  resposta Resposta? @relation(fields: [respostaId], references: [id], onDelete: SetNull)
+
+  @@index([topicoId])
+  @@map("acervo_item")
+}
+
+/// Encontro em grupo criado por um monitor. Restrições CHECK na migração garantem
+/// término depois do início e mínimo de confirmados maior que zero.
+/// `local` é digitado pelo monitor; a reserva da sala é feita no sistema do instituto.
+model AulaColetiva {
+  id                Int        @id @default(autoincrement())
+  monitorId         Int        @map("monitor_id")
+  topicoId          Int        @map("topico_id")
+  local             String
+  tema              String
+  descricao         String?
+  data              DateTime   @db.Date
+  horaInicio        DateTime   @map("hora_inicio") @db.Time(0)
+  horaFim           DateTime   @map("hora_fim") @db.Time(0)
+  minimoConfirmados Int        @map("minimo_confirmados")
+  status            StatusAula @default(aberta)
+  criadaEm          DateTime   @default(now()) @map("criada_em")
+
+  monitor   Monitor       @relation(fields: [monitorId], references: [alunoId])
+  topico    Topico        @relation(fields: [topicoId], references: [id])
+  presencas Presenca[]
+  convites  ConviteAula[]
+
+  @@index([monitorId])
+  @@index([data, status])
+  @@map("aula_coletiva")
+}
+
+/// Aluno que confirmou presença numa aula.
+model Presenca {
+  aulaId       Int      @map("aula_id")
+  alunoId      Int      @map("aluno_id")
+  confirmadaEm DateTime @default(now()) @map("confirmada_em")
+
+  aula  AulaColetiva @relation(fields: [aulaId], references: [id], onDelete: Cascade)
+  aluno Aluno        @relation(fields: [alunoId], references: [usuarioId])
+
+  @@id([aulaId, alunoId])
+  @@map("presenca")
+}
+
+/// Aluno convidado para uma aula por ter dúvidas no mesmo tópico.
+model ConviteAula {
+  aulaId    Int      @map("aula_id")
+  alunoId   Int      @map("aluno_id")
+  enviadoEm DateTime @default(now()) @map("enviado_em")
+
+  aula  AulaColetiva @relation(fields: [aulaId], references: [id], onDelete: Cascade)
+  aluno Aluno        @relation(fields: [alunoId], references: [usuarioId])
+
+  @@id([aulaId, alunoId])
+  @@map("convite_aula")
+}

@@ -4,6 +4,8 @@ import {
   CalendarCheck,
   CheckCircle,
   Envelope,
+  FloppyDisk,
+  PencilSimple,
   Sparkle,
   Users,
   X,
@@ -23,20 +25,18 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { CLASSE_SELECT } from "@/components/common/select-field";
+import { TopicoField } from "@/components/common/topico-field";
 import { formatClassDate, formatClassTime } from "@/lib/class-format";
 import { AulaStatusMarker, EmptyState, PageHeader } from "@/components/shared-ui";
 import { adicionarDias, dataIso } from "@/domain/format";
 import type { Id } from "@/domain/types";
-import { cancelarAula, criarAulaColetiva } from "@/services/monitoria";
+import { cancelarAula, criarAula, editarAula } from "@/actions/aulas";
 import {
   aulasDoMonitor,
   confirmadosDaAula,
   disciplinasDoMonitor,
   nomeDisciplina,
   nomeTopico,
-  reservaAtiva,
-  rotuloSala,
-  salaPorId,
   topicoPorId,
   topicosDaDisciplina,
   topicosFrequentes,
@@ -49,24 +49,21 @@ interface Props {
 }
 
 export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props) {
-  const { db, usuario, executar, executarSimples } = useSessaoAtiva();
+  const { db, usuario, executar, ocupado } = useSessaoAtiva();
   const now = new Date();
   const mySubjects = disciplinasDoMonitor(db, usuario.id);
-  const rooms = db.salas.filter((s) => s.ativa);
 
   const initialTopic = suggestedTopicId !== null ? topicoPorId(db, suggestedTopicId) : undefined;
   const initialSubject = initialTopic?.disciplinaId ?? mySubjects[0]?.id ?? 0;
   const [subjectId, setSubjectId] = useState<Id>(initialSubject);
-  const [topicId, setTopicId] = useState<Id>(
-    initialTopic?.id ?? topicosDaDisciplina(db, initialSubject)[0]?.id ?? 0,
-  );
+  const [topicName, setTopicName] = useState(initialTopic?.nome ?? "");
   const [theme, setTheme] = useState(
     initialTopic ? `${initialTopic.nome}: revisão e exercícios` : "",
   );
   const [date, setDate] = useState(dataIso(adicionarDias(now, 1)));
   const [start, setStart] = useState("14:00");
   const [end, setEnd] = useState("16:00");
-  const [roomId, setRoomId] = useState<Id>(rooms[0]?.id ?? 0);
+  const [place, setPlace] = useState("");
   const [description, setDescription] = useState("");
   const [min, setMin] = useState("5");
 
@@ -78,38 +75,84 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
   );
   const mine = aulasDoMonitor(db, usuario.id);
 
-  const changeSubject = (id: Id) => {
-    setSubjectId(id);
-    setTopicId(topicosDaDisciplina(db, id)[0]?.id ?? 0);
-  };
-  const changeTopic = (id: Id) => {
-    setTopicId(id);
-    if (!theme.trim()) setTheme(`${nomeTopico(db, id)}: revisão e exercícios`);
+  const [editingId, setEditingId] = useState<Id | null>(null);
+  const editing = editingId !== null ? db.aulas.find((a) => a.id === editingId) : undefined;
+  const editingConfirmed = editing ? confirmadosDaAula(db, editing.id) : 0;
+  const scheduleChanged =
+    editing !== undefined &&
+    (editing.data !== date || editing.horaInicio !== start || editing.horaFim !== end);
+
+  const resetForm = () => {
+    setTopicName("");
+    setPlace("");
+    setTheme("");
+    setDescription("");
+    setMin("5");
+    setDate(dataIso(adicionarDias(new Date(), 1)));
+    setStart("14:00");
+    setEnd("16:00");
   };
 
-  const create = () => {
-    const created = executar(
-      (state) =>
-        criarAulaColetiva(state, {
-          monitorId: usuario.id,
-          disciplinaId: subjectId,
-          topicoId: topicId,
+  const startEditing = (aulaId: Id) => {
+    const aula = db.aulas.find((a) => a.id === aulaId);
+    if (!aula) return;
+    setEditingId(aula.id);
+    setSubjectId(aula.disciplinaId);
+    setTopicName(nomeTopico(db, aula.topicoId));
+    setPlace(aula.local);
+    setTheme(aula.tema);
+    setDescription(aula.descricao ?? "");
+    setDate(aula.data);
+    setStart(aula.horaInicio);
+    setEnd(aula.horaFim);
+    setMin(String(aula.minimoConfirmados));
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const stopEditing = () => {
+    setEditingId(null);
+    resetForm();
+  };
+
+  const save = async () => {
+    if (editingId === null) return;
+    const saved = await executar(
+      () =>
+        editarAula(editingId, {
+          local: place,
           tema: theme,
           descricao: description,
           data: date,
           horaInicio: start,
           horaFim: end,
           minimoConfirmados: Math.max(0, Number(min) || 0),
-          salaId: roomId,
         }),
       (v) =>
-        `Aula criada e ${rotuloSala(salaPorId(db, roomId))} reservada! ${v.convidados} convite${v.convidados === 1 ? "" : "s"} enviado${v.convidados === 1 ? "" : "s"}.`,
+        v.presencasApagadas > 0
+          ? `Aula atualizada. ${v.presencasApagadas} presença${v.presencasApagadas === 1 ? "" : "s"} apagada${v.presencasApagadas === 1 ? "" : "s"} pela mudança de horário.`
+          : "Aula atualizada.",
     );
-    if (created) {
-      setTheme("");
-      setDescription("");
-      setMin("5");
-    }
+    if (saved) stopEditing();
+  };
+
+  const create = async () => {
+    const created = await executar(
+      () =>
+        criarAula({
+          disciplinaId: subjectId,
+          topicoNome: topicName,
+          local: place,
+          tema: theme,
+          descricao: description,
+          data: date,
+          horaInicio: start,
+          horaFim: end,
+          minimoConfirmados: Math.max(0, Number(min) || 0),
+        }),
+      (v) =>
+        `Aula criada! ${v.convidados} convite${v.convidados === 1 ? "" : "s"} enviado${v.convidados === 1 ? "" : "s"}.`,
+    );
+    if (created) resetForm();
   };
 
   return (
@@ -147,13 +190,17 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
           className="space-y-5"
           onSubmit={(event) => {
             event.preventDefault();
-            create();
+            void (editing ? save() : create());
           }}
         >
           <div>
-            <h2 className="font-display text-lg font-bold">Nova aula coletiva</h2>
+            <h2 className="font-display text-lg font-bold">
+              {editing ? "Editar aula" : "Nova aula coletiva"}
+            </h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              A reserva da sala é feita no sistema próprio do instituto.
+              {editing
+                ? "Disciplina e tópico não mudam: os convites foram enviados por tópico."
+                : "Os alunos com dúvidas no mesmo tópico recebem o convite."}
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -161,7 +208,8 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
               Disciplina
               <select
                 value={subjectId}
-                onChange={(event) => changeSubject(Number(event.target.value))}
+                disabled={editing !== undefined}
+                onChange={(event) => setSubjectId(Number(event.target.value))}
                 className={CLASSE_SELECT}
               >
                 {mySubjects.map((d) => (
@@ -171,20 +219,12 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
                 ))}
               </select>
             </label>
-            <label className="text-sm font-semibold">
-              Tópico
-              <select
-                value={topicId}
-                onChange={(event) => changeTopic(Number(event.target.value))}
-                className={CLASSE_SELECT}
-              >
-                {topics.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.nome}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <TopicoField
+              valor={topicName}
+              aoMudar={setTopicName}
+              topicos={topics}
+              desativado={editing !== undefined}
+            />
             <label className="text-sm font-semibold sm:col-span-2">
               Tema da aula
               <Input
@@ -240,18 +280,15 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
               />
             </label>
             <label className="text-sm font-semibold sm:col-span-2">
-              Sala
-              <select
-                value={roomId}
-                onChange={(event) => setRoomId(Number(event.target.value))}
-                className={CLASSE_SELECT}
-              >
-                {rooms.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.nome} — {s.bloco} · {s.capacidade} lugares
-                  </option>
-                ))}
-              </select>
+              Local
+              <Input
+                required
+                maxLength={120}
+                value={place}
+                onChange={(event) => setPlace(event.target.value)}
+                className="mt-2 h-11 font-normal"
+                placeholder="Ex.: Sala 12, Bloco B"
+              />
             </label>
           </div>
           <label className="block text-sm font-semibold">
@@ -263,10 +300,22 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
               placeholder="O que será abordado no encontro?"
             />
           </label>
-          <div className="flex justify-end border-t border-border pt-4">
-            <Button type="submit">
-              <CalendarCheck aria-hidden="true" />
-              Agendar aula e reservar sala
+          {scheduleChanged && editingConfirmed > 0 && (
+            <p className="rounded-md border border-warning/30 bg-warning-soft/60 px-4 py-3 text-sm text-warning">
+              Com a nova data ou horário, as {editingConfirmed} presença
+              {editingConfirmed === 1 ? "" : "s"} confirmada{editingConfirmed === 1 ? "" : "s"}{" "}
+              serão apagadas e os alunos precisarão confirmar de novo.
+            </p>
+          )}
+          <div className="flex justify-end gap-2 border-t border-border pt-4">
+            {editing && (
+              <Button type="button" variant="ghost" onClick={stopEditing}>
+                Descartar
+              </Button>
+            )}
+            <Button type="submit" disabled={ocupado}>
+              {editing ? <FloppyDisk aria-hidden="true" /> : <CalendarCheck aria-hidden="true" />}
+              {editing ? "Salvar alterações" : "Agendar aula"}
             </Button>
           </div>
         </form>
@@ -275,7 +324,6 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
           {mine.length ? (
             <div className="divide-y divide-border border-y border-border">
               {mine.map((item) => {
-                const booking = reservaAtiva(db, item.id);
                 const confirmed = confirmadosDaAula(db, item.id);
                 const invites = db.convites.filter((c) => c.aulaId === item.id).length;
                 const ready = confirmed >= item.minimoConfirmados;
@@ -304,9 +352,7 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
                       </p>
                       <p className="flex items-center gap-2">
                         <BookOpen aria-hidden="true" />
-                        {booking
-                          ? `${rotuloSala(salaPorId(db, booking.salaId))}${booking.status === "pendente" ? " (pendente)" : ""}`
-                          : "—"}
+                        {item.local}
                       </p>
                       <p className="flex items-center gap-2">
                         <Users aria-hidden="true" />
@@ -318,42 +364,54 @@ export function MonitorClasses({ suggestedTopicId, createClassFromTopic }: Props
                         {invites === 1 ? "" : "s"}
                       </p>
                     </div>
-                    <AlertDialog>
-                      <AlertDialogTrigger asChild>
+                    {(item.status === "aberta" || item.status === "confirmada") && (
+                      <div className="-ml-3 mt-2 flex flex-wrap gap-1">
                         <Button
                           variant="ghost"
                           size="sm"
-                          className="-ml-3 mt-2 text-muted-foreground hover:bg-destructive/5 hover:text-destructive"
+                          className="text-muted-foreground hover:text-primary"
+                          onClick={() => startEditing(item.id)}
+                          disabled={editingId === item.id}
                         >
-                          <X aria-hidden="true" />
-                          Cancelar aula
+                          <PencilSimple aria-hidden="true" />
+                          {editingId === item.id ? "Editando" : "Editar"}
                         </Button>
-                      </AlertDialogTrigger>
-                      <AlertDialogContent>
-                        <AlertDialogHeader>
-                          <AlertDialogTitle>Cancelar “{item.tema}”?</AlertDialogTitle>
-                          <AlertDialogDescription>
-                            A reserva da sala será liberada e os {confirmed} aluno
-                            {confirmed === 1 ? "" : "s"} confirmado{confirmed === 1 ? "" : "s"}{" "}
-                            perderão a vaga. Essa ação não pode ser desfeita.
-                          </AlertDialogDescription>
-                        </AlertDialogHeader>
-                        <AlertDialogFooter>
-                          <AlertDialogCancel>Manter aula</AlertDialogCancel>
-                          <AlertDialogAction
-                            className={buttonVariants({ variant: "destructive" })}
-                            onClick={() =>
-                              executarSimples(
-                                (state) => cancelarAula(state, item.id, usuario.id),
-                                "Aula cancelada e reserva liberada.",
-                              )
-                            }
-                          >
-                            Cancelar aula
-                          </AlertDialogAction>
-                        </AlertDialogFooter>
-                      </AlertDialogContent>
-                    </AlertDialog>
+                        <AlertDialog>
+                          <AlertDialogTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="text-muted-foreground hover:bg-destructive/5 hover:text-destructive"
+                            >
+                              <X aria-hidden="true" />
+                              Cancelar aula
+                            </Button>
+                          </AlertDialogTrigger>
+                          <AlertDialogContent>
+                            <AlertDialogHeader>
+                              <AlertDialogTitle>Cancelar “{item.tema}”?</AlertDialogTitle>
+                              <AlertDialogDescription>
+                                A reserva da sala será liberada e os {confirmed} aluno
+                                {confirmed === 1 ? "" : "s"} confirmado{confirmed === 1 ? "" : "s"}{" "}
+                                perderão a vaga. Essa ação não pode ser desfeita.
+                              </AlertDialogDescription>
+                            </AlertDialogHeader>
+                            <AlertDialogFooter>
+                              <AlertDialogCancel>Manter aula</AlertDialogCancel>
+                              <AlertDialogAction
+                                className={buttonVariants({ variant: "destructive" })}
+                                onClick={() => {
+                                  if (editingId === item.id) stopEditing();
+                                  void executar(() => cancelarAula(item.id), "Aula cancelada.");
+                                }}
+                              >
+                                Cancelar aula
+                              </AlertDialogAction>
+                            </AlertDialogFooter>
+                          </AlertDialogContent>
+                        </AlertDialog>
+                      </div>
+                    )}
                   </article>
                 );
               })}

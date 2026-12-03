@@ -4,11 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { CLASSE_SELECT } from "@/components/common/select-field";
+import { TextoComCodigo } from "@/components/common/texto-com-codigo";
 import { EmptyState, PageHeader, StatusMarker } from "@/components/shared-ui";
 
 import { nomeCurto, tempoRelativo } from "@/domain/format";
 import type { Duvida, Id } from "@/domain/types";
-import { iniciarAtendimento, reatribuirDuvida, responderDuvida } from "@/services/monitoria";
+import { iniciarAtendimento, reatribuirDuvida, responderDuvida } from "@/actions/duvidas";
 import {
   filaAtribuida,
   filaGeral,
@@ -22,7 +23,7 @@ import { useSessaoAtiva } from "@/store/monitoria-store";
 type Tab = "mine" | "all";
 
 export function QueueView() {
-  const { db, usuario, executarSimples } = useSessaoAtiva();
+  const { db, usuario, executar } = useSessaoAtiva();
   const [tab, setTab] = useState<Tab>("mine");
   const [selected, setSelected] = useState<Id | null>(null);
   const detailRef = useRef<HTMLDivElement>(null);
@@ -35,7 +36,10 @@ export function QueueView() {
 
   const open = (question: Duvida) => {
     setSelected(question.id);
-    executarSimples((state) => iniciarAtendimento(state, question.id, usuario.id));
+    // Só muda algo no banco se o chamado é dele e está pendente ("em atendimento").
+    if (question.monitorId === usuario.id && question.status === "pendente") {
+      void executar(() => iniciarAtendimento(question.id));
+    }
     // No celular o detalhe fica abaixo da lista: leva o usuário até ele.
     if (window.matchMedia("(max-width: 1023px)").matches) {
       requestAnimationFrame(() =>
@@ -139,7 +143,7 @@ export function QueueView() {
 }
 
 function TicketDetail({ question, onDone }: { question: Duvida; onDone: () => void }) {
-  const { db, usuario, executar, notificar } = useSessaoAtiva();
+  const { db, usuario, executar, notificar, ocupado } = useSessaoAtiva();
   const [answer, setAnswer] = useState("");
   const [code, setCode] = useState("");
   const [publish, setPublish] = useState(true);
@@ -150,29 +154,28 @@ function TicketDetail({ question, onDone }: { question: Duvida; onDone: () => vo
   );
   const withAnother = question.monitorId !== null && question.monitorId !== usuario.id;
 
-  const respond = () => {
+  const respond = async () => {
     if (!answer.trim()) {
       notificar("Digite uma resposta antes de concluir.", "erro");
       return;
     }
-    const ok = executar(
-      (state) =>
-        responderDuvida(state, {
+    const resultado = await executar(
+      () =>
+        responderDuvida({
           duvidaId: question.id,
-          monitorId: usuario.id,
           texto: answer,
           codigo: code,
           publicarNoAcervo: publish,
         }),
       publish ? "Resposta enviada e publicada no acervo." : "Resposta enviada ao aluno.",
     );
-    if (ok) onDone();
+    if (resultado !== undefined) onDone();
   };
 
-  const reassign = () => {
-    const next = executar(
-      (state) => reatribuirDuvida(state, question.id, usuario.id, target),
-      (monitor) => `Chamado reatribuído para ${nomeCurto(monitor.nome)}.`,
+  const reassign = async () => {
+    const next = await executar(
+      () => reatribuirDuvida(question.id, target),
+      ({ monitorNome }) => `Chamado reatribuído para ${nomeCurto(monitorNome)}.`,
     );
     if (next) onDone();
   };
@@ -189,9 +192,7 @@ function TicketDetail({ question, onDone }: { question: Duvida; onDone: () => vo
         </p>
       </div>
       <div className="py-5">
-        <p className="mb-5 max-w-prose whitespace-pre-line text-sm leading-relaxed">
-          {question.descricao}
-        </p>
+        <TextoComCodigo texto={question.descricao} className="mb-5 max-w-prose" />
         {withAnother && (
           <p className="mb-5 rounded-md bg-warning-soft px-3 py-2.5 text-xs font-medium text-warning">
             Este chamado está com {nomeUsuario(db, question.monitorId)}. Ao responder, ele passa a
@@ -248,12 +249,16 @@ function TicketDetail({ question, onDone }: { question: Duvida; onDone: () => vo
                 ))}
               </select>
             </label>
-            <Button variant="outline" onClick={reassign} disabled={colleagues.length === 0}>
+            <Button
+              variant="outline"
+              onClick={() => void reassign()}
+              disabled={colleagues.length === 0 || ocupado}
+            >
               <ArrowsLeftRight aria-hidden="true" />
               Reatribuir
             </Button>
           </div>
-          <Button onClick={respond}>
+          <Button onClick={() => void respond()} disabled={ocupado}>
             <PaperPlaneTilt aria-hidden="true" />
             Enviar resposta
           </Button>

@@ -7,9 +7,6 @@ import type {
   Duvida,
   Id,
   PerfilAcesso,
-  ReservaSala,
-  Sala,
-  SolicitacaoCargo,
   Topico,
   Usuario,
 } from "@/domain/types";
@@ -20,17 +17,21 @@ export const disciplinaPorId = (db: Db, id: Id): Disciplina | undefined =>
   db.disciplinas.find((d) => d.id === id);
 export const topicoPorId = (db: Db, id: Id): Topico | undefined =>
   db.topicos.find((t) => t.id === id);
-export const salaPorId = (db: Db, id: Id): Sala | undefined => db.salas.find((s) => s.id === id);
 
 export const nomeUsuario = (db: Db, id: Id | null): string =>
   id === null ? "—" : (usuarioPorId(db, id)?.nome ?? "—");
 export const nomeDisciplina = (db: Db, id: Id): string => disciplinaPorId(db, id)?.nome ?? "—";
 export const nomeTopico = (db: Db, id: Id): string => topicoPorId(db, id)?.nome ?? "—";
-export const rotuloSala = (sala: Sala | undefined): string =>
-  sala ? `${sala.nome} — ${sala.bloco}` : "A confirmar";
-
 export const topicosDaDisciplina = (db: Db, disciplinaId: Id): Topico[] =>
-  db.topicos.filter((t) => t.disciplinaId === disciplinaId);
+  db.topicos
+    .filter((t) => t.disciplinaId === disciplinaId)
+    .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+
+/** Tópico da disciplina com o mesmo nome, ignorando maiúsculas, acentos e espaços extras. */
+export const topicoPorNome = (db: Db, disciplinaId: Id, nome: string): Topico | undefined => {
+  const alvo = normalizar(nome.trim().replace(/\s+/g, " "));
+  return db.topicos.find((t) => t.disciplinaId === disciplinaId && normalizar(t.nome) === alvo);
+};
 
 /* ------------------------------ perfis ------------------------------ */
 
@@ -58,10 +59,10 @@ export function monitoresDaDisciplina(db: Db, disciplinaId: Id): Usuario[] {
     .filter((u) => u.ativo);
 }
 
+/** Administrador não é aluno: a conta dele só entra no painel de administração. */
 export function perfisDoUsuario(db: Db, usuarioId: Id): PerfilAcesso[] {
-  const perfis: PerfilAcesso[] = eMonitor(db, usuarioId) ? ["aluno", "monitor"] : ["aluno"];
-  if (usuarioPorId(db, usuarioId)?.admin) perfis.push("admin");
-  return perfis;
+  if (usuarioPorId(db, usuarioId)?.admin) return ["admin"];
+  return eMonitor(db, usuarioId) ? ["aluno", "monitor"] : ["aluno"];
 }
 
 export const cargoDoUsuario = (db: Db, usuarioId: Id): CargoUsuario =>
@@ -72,18 +73,11 @@ export const ehAdmin = (db: Db, usuarioId: Id): boolean => {
   return u !== undefined && u.ativo && u.admin;
 };
 
-export const solicitacaoPendenteDoUsuario = (db: Db, usuarioId: Id): SolicitacaoCargo | undefined =>
-  db.solicitacoesCargo.find((s) => s.usuarioId === usuarioId && s.status === "pendente");
-
-export const solicitacoesPendentes = (db: Db): SolicitacaoCargo[] =>
-  db.solicitacoesCargo
-    .filter((s) => s.status === "pendente")
-    .sort((a, b) => a.criadaEm.localeCompare(b.criadaEm));
-
-export const solicitacoesDoUsuario = (db: Db, usuarioId: Id): SolicitacaoCargo[] =>
-  db.solicitacoesCargo
-    .filter((s) => s.usuarioId === usuarioId)
-    .sort((a, b) => b.criadaEm.localeCompare(a.criadaEm));
+/** Monitores com ao menos um vínculo ativo, em ordem alfabética. */
+export const monitoresAtivos = (db: Db): Usuario[] =>
+  db.usuarios
+    .filter((u) => eMonitor(db, u.id))
+    .sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
 
 /* ------------------------------ dúvidas ------------------------------ */
 
@@ -194,9 +188,6 @@ export function topicosFrequentes(
 
 /* ------------------------------ aulas coletivas ------------------------------ */
 
-export const reservaAtiva = (db: Db, aulaId: Id): ReservaSala | undefined =>
-  db.reservas.find((r) => r.aulaId === aulaId && r.status !== "cancelada");
-
 export const confirmadosDaAula = (db: Db, aulaId: Id): number =>
   db.presencas.filter((p) => p.aulaId === aulaId).length;
 
@@ -221,10 +212,7 @@ export const aulasDoMonitor = (db: Db, monitorId: Id): AulaColetiva[] =>
 /** Próxima aula com presença confirmada do aluno (view vw_aulas_confirmadas_aluno). */
 export function proximaMonitoria(db: Db, alunoId: Id, agora: Date) {
   const aula = aulasAbertas(db, agora).find((a) => alunoConfirmou(db, a.id, alunoId));
-  if (!aula) return null;
-  const reserva = reservaAtiva(db, aula.id);
-  const sala = reserva?.status === "confirmada" ? salaPorId(db, reserva.salaId) : undefined;
-  return { aula, sala };
+  return aula ?? null;
 }
 
 /** Monitor ativo de menor carga em uma disciplina, ignorando os ids em `excluir` (mesma regra da atribuição automática). */

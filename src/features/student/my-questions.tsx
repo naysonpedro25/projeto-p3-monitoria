@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CaretRight } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
+import { resumoSemCodigo } from "@/components/common/texto-com-codigo";
 import { EmptyState, PageHeader, StatusMarker } from "@/components/shared-ui";
 import { nomeCurto, tempoRelativo } from "@/domain/format";
 import type { Id } from "@/domain/types";
@@ -52,7 +53,7 @@ export function MyQuestions({ onCreate }: { onCreate: () => void }) {
                     </h2>
                     {!answer && (
                       <p className="mt-1 line-clamp-2 max-w-prose text-sm text-muted-foreground">
-                        {q.descricao}
+                        {resumoSemCodigo(q.descricao)}
                       </p>
                     )}
                     <p className="mt-2 text-xs text-muted-foreground">

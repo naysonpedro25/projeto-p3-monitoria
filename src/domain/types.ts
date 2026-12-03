@@ -8,14 +8,18 @@ export type Id = number;
 
 export type PerfilAcesso = "aluno" | "monitor" | "admin";
 
+/** Quem está logado e com qual perfil. Guardada num cookie assinado pelo servidor. */
+export interface Sessao {
+  usuarioId: Id;
+  perfil: PerfilAcesso;
+}
+
 /** Cargo acadêmico do usuário. Monitor = tem vínculo ativo em MONITOR_DISCIPLINA. Administrador é um acesso à parte. */
 export type CargoUsuario = "aluno" | "monitor";
-export type StatusSolicitacao = "pendente" | "aprovada" | "rejeitada" | "cancelada";
 
 export type StatusDuvida = "pendente" | "em_atendimento" | "respondida";
 export type TipoAtribuicao = "automatica" | "reatribuicao";
 export type StatusAula = "aberta" | "confirmada" | "realizada" | "cancelada";
-export type StatusReserva = "pendente" | "confirmada" | "cancelada";
 
 export interface Usuario {
   id: Id;
@@ -47,14 +51,6 @@ export interface MonitorDisciplina {
   disciplinaId: Id;
   periodo: string;
   ativo: boolean;
-}
-
-export interface Sala {
-  id: Id;
-  nome: string;
-  bloco: string;
-  capacidade: number;
-  ativa: boolean;
 }
 
 export interface Duvida {
@@ -121,6 +117,8 @@ export interface AulaColetiva {
   disciplinaId: Id;
   topicoId: Id;
   monitorId: Id;
+  /** Onde a aula acontece, digitado pelo monitor (a reserva é do sistema do instituto). */
+  local: string;
   tema: string;
   /** Texto opcional exibido no card da aula. */
   descricao: string | null;
@@ -130,16 +128,6 @@ export interface AulaColetiva {
   minimoConfirmados: number;
   status: StatusAula;
   criadaEm: string;
-}
-
-export interface ReservaSala {
-  id: Id;
-  salaId: Id;
-  aulaId: Id;
-  data: string;
-  horaInicio: string;
-  horaFim: string;
-  status: StatusReserva;
 }
 
 export interface ConfirmacaoPresenca {
@@ -156,36 +144,18 @@ export interface ConviteAula {
   enviadoEm: string;
 }
 
-/** Pedido de troca de cargo (aluno <-> monitor). Só vale depois de validado por um administrador. */
-export interface SolicitacaoCargo {
-  id: Id;
-  usuarioId: Id;
-  cargoSolicitado: CargoUsuario;
-  /** Disciplinas pretendidas (só para cargoSolicitado = "monitor"). */
-  disciplinaIds: Id[];
-  justificativa: string;
-  status: StatusSolicitacao;
-  criadaEm: string;
-  decididaEm: string | null;
-  decididaPorId: Id | null;
-  observacao: string | null;
-}
-
 /** Estado completo do "banco" em memória (uma lista por tabela). */
 export interface Db {
   usuarios: Usuario[];
   disciplinas: Disciplina[];
   topicos: Topico[];
   monitoresDisciplina: MonitorDisciplina[];
-  salas: Sala[];
   duvidas: Duvida[];
   atribuicoes: AtribuicaoDuvida[];
   respostas: Resposta[];
   acervo: AcervoItem[];
   sugestoes: SugestaoAcervo[];
   aulas: AulaColetiva[];
-  reservas: ReservaSala[];
   presencas: ConfirmacaoPresenca[];
   convites: ConviteAula[];
-  solicitacoesCargo: SolicitacaoCargo[];
 }

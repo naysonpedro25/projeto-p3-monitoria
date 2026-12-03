@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { REGEXP_ONLY_DIGITS } from "input-otp";
 import {
@@ -8,20 +9,19 @@ import {
   CaretRight,
   CheckCircle,
   GraduationCap,
+  Info,
   ShieldCheck,
 } from "@phosphor-icons/react";
+import { iniciarCadastro } from "@/actions/sessao";
 import { CLASSE_SELECT_BASE } from "@/components/common/select-field";
 import { Brand } from "@/components/shared-ui";
-import { RoleRequestFields, alternarId } from "@/components/common/role-request-fields";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/ui/input-otp";
-import { CONTAS_DEMO, CURSOS } from "@/data/seed";
-import type { Id, PerfilAcesso } from "@/domain/types";
+import { CONTA_ADMIN, CURSOS, SENHA_ADMIN_DEMO } from "@/domain/constantes";
+import type { PerfilAcesso } from "@/domain/types";
 import { adminPaths, monitorPaths, studentPaths } from "@/lib/views";
 import { cn } from "@/lib/utils";
-import { ServiceError } from "@/services/monitoria";
-import { conferirCodigo, iniciarVerificacao, type VerificacaoEmail } from "@/services/usuarios";
 import { useMonitoria } from "@/store/monitoria-store";
 
 const PERFIS: {
@@ -30,9 +30,24 @@ const PERFIS: {
   subtitulo: string;
   icone: typeof GraduationCap;
 }[] = [
-  { id: "aluno", titulo: "Aluno", subtitulo: "Tirar dúvidas", icone: GraduationCap },
-  { id: "monitor", titulo: "Monitor", subtitulo: "Atender alunos", icone: BookOpen },
-  { id: "admin", titulo: "Administrador", subtitulo: "Gerir usuários", icone: ShieldCheck },
+  {
+    id: "aluno",
+    titulo: "Aluno",
+    subtitulo: "Tirar dúvidas",
+    icone: GraduationCap,
+  },
+  {
+    id: "monitor",
+    titulo: "Monitor",
+    subtitulo: "Atender alunos",
+    icone: BookOpen,
+  },
+  {
+    id: "admin",
+    titulo: "Administrador",
+    subtitulo: "Gerir usuários",
+    icone: ShieldCheck,
+  },
 ];
 
 const CAMINHO_INICIAL: Record<PerfilAcesso, string> = {
@@ -42,6 +57,7 @@ const CAMINHO_INICIAL: Record<PerfilAcesso, string> = {
 };
 
 const CLASSE_SELECT_LOGIN = cn(CLASSE_SELECT_BASE, "mt-2 h-12 text-base md:text-sm");
+const TAMANHO_MINIMO_SENHA = 8;
 
 export function LoginForm() {
   const { sessao } = useMonitoria();
@@ -65,6 +81,15 @@ export function LoginForm() {
           ) : (
             <FormularioCadastro irParaLogin={() => setModo("entrar")} />
           )}
+          <p className="mt-8 text-center text-sm">
+            <Link
+              href="/sobre"
+              className="inline-flex items-center gap-1.5 font-medium text-muted-foreground transition-colors hover:text-primary"
+            >
+              <Info aria-hidden="true" />
+              Sobre o projeto: escopo, funcionalidades, código e deploy
+            </Link>
+          </p>
         </div>
       </section>
     </main>
@@ -72,7 +97,7 @@ export function LoginForm() {
 }
 function PainelInstitucional() {
   /*    aqui podemos colocar estatísticas do sistema, como número de dúvidas resolvidas, monitores ativos e disciplinas ativas
-  
+
   const { db } = useMonitoria();
   const resolvidas = db.duvidas.filter((d) => d.status === "respondida").length;
   const monitoresAtivos = new Set(
@@ -110,7 +135,7 @@ function PainelInstitucional() {
 }
 
 /*      contador de estatísticas do sistema, como número de dúvidas resolvidas, monitores ativos e disciplinas ativas
-            
+
             <dl className="mt-8 grid grid-cols-3 gap-6">
               <Indicador valor={resolvidas} rotulo="dúvidas resolvidas" />
               <Indicador valor={monitoresAtivos} rotulo="monitores ativos" />
@@ -127,52 +152,86 @@ function Indicador({ valor, rotulo }: { valor: number; rotulo: string }) {
   );
 }
 
+function MensagemErro({ texto }: { texto: string }) {
+  if (!texto) return null;
+  return (
+    <p className="text-sm text-destructive" role="alert">
+      {texto}
+    </p>
+  );
+}
+
 function FormularioEntrar({ irParaCadastro }: { irParaCadastro: () => void }) {
   const { entrar } = useMonitoria();
   const [email, setEmail] = useState("");
+  const [senha, setSenha] = useState("");
   const [perfil, setPerfil] = useState<PerfilAcesso>("aluno");
   const [erro, setErro] = useState("");
+  const [enviando, setEnviando] = useState(false);
 
-  const usarDemo = (p: PerfilAcesso) => {
-    setPerfil(p);
-    setEmail(CONTAS_DEMO[p]);
+  const usarAdmin = () => {
+    setPerfil("admin");
+    setEmail(CONTA_ADMIN);
+    setSenha(SENHA_ADMIN_DEMO);
     setErro("");
+  };
+
+  const limparErro = () => {
+    if (erro) setErro("");
   };
 
   return (
     <form
-      onSubmit={(event) => {
+      onSubmit={async (event) => {
         event.preventDefault();
-        setErro(entrar(email, perfil) ?? "");
+        setEnviando(true);
+        setErro((await entrar(email, senha, perfil)) ?? "");
+        setEnviando(false);
       }}
     >
       <h2 className="font-display text-3xl font-bold tracking-[-0.03em]">Acesse sua conta</h2>
       <p className="mt-2 text-sm text-muted-foreground">
-        Entre com seu e-mail institucional para continuar.
+        Entre com seu e-mail institucional e sua senha.
       </p>
-      <div className="mt-8">
-        <label className="mb-2 block text-sm font-semibold" htmlFor="email">
-          E-mail institucional
-        </label>
-        <Input
-          id="email"
-          type="email"
-          autoComplete="email"
-          required
-          value={email}
-          onChange={(event) => {
-            setEmail(event.target.value);
-            if (erro) setErro("");
-          }}
-          placeholder="seu.nome@ufal.br"
-          aria-invalid={erro ? true : undefined}
-          className="h-12 aria-invalid:border-destructive"
-        />
-        {erro && (
-          <p className="mt-2 text-sm text-destructive" role="alert">
-            {erro}
-          </p>
-        )}
+      <div className="mt-8 space-y-4">
+        <div>
+          <label className="mb-2 block text-sm font-semibold" htmlFor="email">
+            E-mail institucional
+          </label>
+          <Input
+            id="email"
+            type="email"
+            autoComplete="email"
+            required
+            value={email}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              limparErro();
+            }}
+            placeholder="seu.nome@ufal.br"
+            aria-invalid={erro ? true : undefined}
+            className="h-12 aria-invalid:border-destructive"
+          />
+        </div>
+        <div>
+          <label className="mb-2 block text-sm font-semibold" htmlFor="senha">
+            Senha
+          </label>
+          <Input
+            id="senha"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={senha}
+            onChange={(event) => {
+              setSenha(event.target.value);
+              limparErro();
+            }}
+            aria-invalid={erro ? true : undefined}
+            className="h-12 aria-invalid:border-destructive"
+          />
+        </div>
+        <MensagemErro texto={erro} />
       </div>
       <fieldset className="mt-7">
         <legend className="mb-2 text-sm font-semibold">Como você deseja entrar?</legend>
@@ -221,11 +280,13 @@ function FormularioEntrar({ irParaCadastro }: { irParaCadastro: () => void }) {
           })}
         </div>
       </fieldset>
-      <Button type="submit" className="mt-7 h-12 w-full">
-        Entrar como {PERFIS.find((p) => p.id === perfil)?.titulo.toLowerCase()}
-        <CaretRight aria-hidden="true" />
+      <Button type="submit" disabled={enviando} className="mt-7 h-12 w-full">
+        {enviando
+          ? "Entrando..."
+          : `Entrar como ${PERFIS.find((p) => p.id === perfil)?.titulo.toLowerCase()}`}
+        {!enviando && <CaretRight aria-hidden="true" />}
       </Button>
-      <p className="mt-6 text-sm text-muted-foreground text-center">
+      <p className="mt-6 text-center text-sm text-muted-foreground">
         Ainda não tem conta?{" "}
         <button
           type="button"
@@ -236,75 +297,73 @@ function FormularioEntrar({ irParaCadastro }: { irParaCadastro: () => void }) {
         </button>
       </p>
       <div className="mt-8 border-t border-border pt-6">
-        <p className="text-center text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Preencher com uma conta de demonstração
-        </p>
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          {PERFIS.map((opcao) => (
-            <Button
-              key={opcao.id}
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-10"
-              onClick={() => usarDemo(opcao.id)}
-            >
-              {opcao.id === "admin" ? "Admin" : opcao.titulo}
-            </Button>
-          ))}
-        </div>
+        <Button type="button" variant="outline" className="h-10 w-full" onClick={usarAdmin}>
+          Preencher com a conta de administrador
+        </Button>
       </div>
     </form>
   );
 }
 
 function FormularioCadastro({ irParaLogin }: { irParaLogin: () => void }) {
-  const { db, cadastrar } = useMonitoria();
+  const { cadastrar } = useMonitoria();
   const [nome, setNome] = useState("");
   const [email, setEmail] = useState("");
   const [curso, setCurso] = useState<string>(CURSOS[0]);
-  const [querMonitoria, setQuerMonitoria] = useState(false);
-  const [disciplinaIds, setDisciplinaIds] = useState<Id[]>([]);
-  const [justificativa, setJustificativa] = useState("");
-  const [verificacao, setVerificacao] = useState<VerificacaoEmail | null>(null);
+  const [senha, setSenha] = useState("");
+  const [confirmacao, setConfirmacao] = useState("");
+  /** Preenchido quando o servidor gera o código (etapa 2). */
+  const [pendente, setPendente] = useState<{
+    email: string;
+    codigo: string;
+  } | null>(null);
   const [codigo, setCodigo] = useState("");
   const [erro, setErro] = useState("");
+  const [enviando, setEnviando] = useState(false);
 
-  const enviarCodigo = () => {
-    try {
-      setVerificacao(iniciarVerificacao(db, { nome, email, curso }));
-      setCodigo("");
-      setErro("");
-    } catch (e) {
-      if (!(e instanceof ServiceError)) throw e;
-      setErro(e.message);
-    }
-  };
-
-  const confirmar = () => {
-    if (!verificacao) return;
-    const resultado = conferirCodigo(verificacao, codigo);
-    if (!resultado.ok) {
-      setVerificacao(resultado.verificacao);
-      setCodigo("");
-      setErro(resultado.erro);
+  const enviarCodigo = async () => {
+    if (senha.length < TAMANHO_MINIMO_SENHA) {
+      setErro(`A senha precisa ter pelo menos ${TAMANHO_MINIMO_SENHA} caracteres.`);
       return;
     }
-    setErro(cadastrar(verificacao, querMonitoria ? { disciplinaIds, justificativa } : null) ?? "");
+    if (senha !== confirmacao) {
+      setErro("As senhas não conferem.");
+      return;
+    }
+    setEnviando(true);
+    const resposta = await iniciarCadastro({ nome, email, curso });
+    setEnviando(false);
+    if (!resposta.ok) {
+      setErro(resposta.erro);
+      return;
+    }
+    setPendente(resposta.valor);
+    setCodigo("");
+    setErro("");
   };
 
-  if (verificacao) {
+  const confirmar = async () => {
+    setEnviando(true);
+    const falha = await cadastrar(codigo, senha);
+    setEnviando(false);
+    if (falha) {
+      setCodigo("");
+      setErro(falha);
+    }
+  };
+
+  if (pendente) {
     return (
       <form
         onSubmit={(event) => {
           event.preventDefault();
-          if (codigo.length === 6) confirmar();
+          if (codigo.length === 6) void confirmar();
         }}
       >
         <h2 className="font-display text-3xl font-bold tracking-[-0.03em]">Digite o código</h2>
         <p className="mt-2 text-sm text-muted-foreground">
-          Enviamos um código de 6 dígitos para <strong>{verificacao.dados.email}</strong>. Ele vale
-          por 10 minutos.
+          Enviamos um código de 6 dígitos para <strong>{pendente.email}</strong>. Ele vale por 10
+          minutos.
         </p>
         <div className="mt-6 border-y border-dashed border-border py-3 text-sm">
           <p className="text-xs font-semibold uppercase text-muted-foreground">
@@ -312,10 +371,10 @@ function FormularioCadastro({ irParaLogin }: { irParaLogin: () => void }) {
           </p>
           <p className="mt-1">
             Este protótipo não tem servidor de e-mail. Seu código é{" "}
-            <strong className="tracking-widest">{verificacao.codigo}</strong>.
+            <strong className="tracking-widest">{pendente.codigo}</strong>.
           </p>
         </div>
-        <div className="mt-6">
+        <div className="mt-6 space-y-2">
           <InputOTP
             maxLength={6}
             pattern={REGEXP_ONLY_DIGITS}
@@ -329,20 +388,16 @@ function FormularioCadastro({ irParaLogin }: { irParaLogin: () => void }) {
               ))}
             </InputOTPGroup>
           </InputOTP>
-          {erro && (
-            <p className="mt-2 text-sm text-destructive" role="alert">
-              {erro}
-            </p>
-          )}
+          <MensagemErro texto={erro} />
         </div>
-        <Button type="submit" disabled={codigo.length < 6} className="mt-6 h-12 w-full">
-          Confirmar e criar conta
+        <Button type="submit" disabled={codigo.length < 6 || enviando} className="mt-6 h-12 w-full">
+          {enviando ? "Criando conta..." : "Confirmar e criar conta"}
         </Button>
         <div className="mt-4 flex justify-between text-sm">
           <button
             type="button"
             onClick={() => {
-              setVerificacao(null);
+              setPendente(null);
               setErro("");
             }}
             className="text-muted-foreground hover:underline"
@@ -351,7 +406,7 @@ function FormularioCadastro({ irParaLogin }: { irParaLogin: () => void }) {
           </button>
           <button
             type="button"
-            onClick={enviarCodigo}
+            onClick={() => void enviarCodigo()}
             className="font-semibold text-primary hover:underline"
           >
             Reenviar código
@@ -365,7 +420,7 @@ function FormularioCadastro({ irParaLogin }: { irParaLogin: () => void }) {
     <form
       onSubmit={(event) => {
         event.preventDefault();
-        enviarCodigo();
+        void enviarCodigo();
       }}
     >
       <h2 className="font-display text-3xl font-bold tracking-[-0.03em]">Crie sua conta</h2>
@@ -381,9 +436,10 @@ function FormularioCadastro({ irParaLogin }: { irParaLogin: () => void }) {
           <Input
             id="nome"
             required
+            autoComplete="name"
             value={nome}
             onChange={(e) => setNome(e.target.value)}
-            className="h-12 bg-card"
+            className="h-12"
           />
         </div>
         <div>
@@ -394,10 +450,11 @@ function FormularioCadastro({ irParaLogin }: { irParaLogin: () => void }) {
             id="email-cadastro"
             type="email"
             required
+            autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="seu.nome@ufal.br"
-            className="h-12 bg-card"
+            className="h-12"
           />
         </div>
         <div>
@@ -417,38 +474,46 @@ function FormularioCadastro({ irParaLogin }: { irParaLogin: () => void }) {
             ))}
           </select>
         </div>
-        <label className="flex cursor-pointer items-start gap-3 border-y border-border py-3 text-sm">
-          <input
-            type="checkbox"
-            checked={querMonitoria}
-            onChange={(e) => setQuerMonitoria(e.target.checked)}
-            className="mt-1 size-4 accent-primary"
-          />
-          <span>
-            <strong className="block">Quero ser monitor</strong>
-            <small className="text-muted-foreground">
-              Você entra como aluno e um administrador analisa o seu pedido.
-            </small>
-          </span>
-        </label>
-        {querMonitoria && (
-          <RoleRequestFields
-            disciplinas={db.disciplinas.filter((d) => d.ativa)}
-            selecionadas={disciplinaIds}
-            aoAlternar={(id) => setDisciplinaIds((l) => alternarId(l, id))}
-            justificativa={justificativa}
-            aoMudarJustificativa={setJustificativa}
-          />
-        )}
-        {erro && (
-          <p className="text-sm text-destructive" role="alert">
-            {erro}
-          </p>
-        )}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="mb-2 block text-sm font-semibold" htmlFor="senha-cadastro">
+              Senha
+            </label>
+            <Input
+              id="senha-cadastro"
+              type="password"
+              required
+              autoComplete="new-password"
+              minLength={TAMANHO_MINIMO_SENHA}
+              value={senha}
+              onChange={(e) => setSenha(e.target.value)}
+              className="h-12"
+            />
+          </div>
+          <div>
+            <label className="mb-2 block text-sm font-semibold" htmlFor="senha-confirmacao">
+              Repita a senha
+            </label>
+            <Input
+              id="senha-confirmacao"
+              type="password"
+              required
+              autoComplete="new-password"
+              value={confirmacao}
+              onChange={(e) => setConfirmacao(e.target.value)}
+              className="h-12"
+            />
+          </div>
+        </div>
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          A senha precisa ter pelo menos {TAMANHO_MINIMO_SENHA} caracteres. Toda conta nova entra
+          como aluno; para ser monitor, peça a um administrador.
+        </p>
+        <MensagemErro texto={erro} />
       </div>
-      <Button type="submit" className="mt-7 h-12 w-full">
-        Enviar código
-        <CaretRight aria-hidden="true" />
+      <Button type="submit" disabled={enviando} className="mt-7 h-12 w-full">
+        {enviando ? "Enviando..." : "Enviar código"}
+        {!enviando && <CaretRight aria-hidden="true" />}
       </Button>
       <p className="mt-6 text-center text-sm text-muted-foreground">
         Já tem conta?{" "}

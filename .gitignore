@@ -51,3 +51,5 @@ Thumbs.db
 # Ferramentas locais
 .claude/settings.local.json
 .taste-skill
+
+/src/generated/prisma

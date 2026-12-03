@@ -4,21 +4,22 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
   type ReactNode,
 } from "react";
-import { criarDadosIniciais } from "@/data/seed";
-import type { Db, Id, PerfilAcesso, Usuario } from "@/domain/types";
-import { ServiceError, autenticar, type Resultado } from "@/services/monitoria";
-import { concluirCadastro, type PedidoMonitoria, type VerificacaoEmail } from "@/services/usuarios";
-import { eMonitor, perfisDoUsuario, usuarioPorId } from "@/services/selectors";
-
-interface Sessao {
-  usuarioId: Id;
-  perfil: PerfilAcesso;
-}
+import {
+  concluirCadastro,
+  entrar as entrarAcao,
+  obterEstado,
+  sair as sairAcao,
+  trocarPerfil as trocarPerfilAcao,
+} from "@/actions/sessao";
+import { DB_VAZIO, type EstadoCliente, type RespostaAcao } from "@/actions/tipos";
+import type { Db, PerfilAcesso, Sessao, Usuario } from "@/domain/types";
+import { eMonitor, usuarioPorId } from "@/services/selectors";
 
 export interface AvisoTela {
   id: number;
@@ -27,40 +28,94 @@ export interface AvisoTela {
 }
 
 interface MonitoriaContexto {
+  /** Dados do perfil logado, recortados pelo servidor. */
   db: Db;
   sessao: Sessao | null;
   usuario: Usuario | null;
   aviso: AvisoTela | null;
+  /** true até o servidor responder com a sessão e os dados (ao abrir ou recarregar a página). */
+  carregando: boolean;
+  /** true enquanto uma ação está sendo gravada. */
+  ocupado: boolean;
   /** Devolve a mensagem de erro, ou null se o login funcionou. */
-  entrar: (email: string, perfil: PerfilAcesso) => string | null;
-  /** Cria a conta (e-mail já verificado) e entra como aluno. Devolve a mensagem de erro, ou null se deu certo. */
-  cadastrar: (verificacao: VerificacaoEmail, pedido: PedidoMonitoria | null) => string | null;
-  sair: () => void;
-  /** Troca entre aluno e monitor sem novo login (só se o usuário tiver os dois perfis). */
-  trocarPerfil: (perfil: Exclude<PerfilAcesso, "admin">) => boolean;
+  entrar: (email: string, senha: string, perfil: PerfilAcesso) => Promise<string | null>;
+  /** Confere o código do cadastro, cria a conta com a senha e entra como aluno. */
+  cadastrar: (codigo: string, senha: string) => Promise<string | null>;
+  sair: () => Promise<void>;
+  /** Troca entre aluno e monitor sem novo login (só se a conta tiver os dois perfis). */
+  trocarPerfil: (perfil: Exclude<PerfilAcesso, "admin">) => Promise<boolean>;
   notificar: (mensagem: string, tipo?: AvisoTela["tipo"]) => void;
   /**
-   * Executa uma operação de serviço sobre o estado atual. Em caso de violação de regra,
-   * mostra o erro na tela e devolve undefined; em caso de sucesso, devolve o valor.
+   * Chama uma Server Action. Se der certo, aplica os dados novos e mostra `sucesso`;
+   * se uma regra for violada, mostra o erro e devolve undefined.
    */
   executar: <T>(
-    operacao: (db: Db) => Resultado<T>,
+    acao: () => Promise<RespostaAcao<T>>,
     sucesso?: string | ((valor: T) => string),
-  ) => T | undefined;
-  /** Variante para operações que só devolvem o novo estado. */
-  executarSimples: (operacao: (db: Db) => Db, sucesso?: string) => boolean;
+  ) => Promise<T | undefined>;
 }
 
 const Contexto = createContext<MonitoriaContexto | null>(null);
 
 export function MonitoriaProvider({ children }: { children: ReactNode }) {
-  const [db, setDb] = useState<Db>(() => criarDadosIniciais());
-  const dbRef = useRef(db);
+  const [db, setDb] = useState<Db>(DB_VAZIO);
   const [sessao, setSessao] = useState<Sessao | null>(null);
-  const sessaoRef = useRef(sessao);
-  sessaoRef.current = sessao;
+  const [carregando, setCarregando] = useState(true);
+  const [ocupado, setOcupado] = useState(false);
   const [aviso, setAviso] = useState<AvisoTela | null>(null);
   const contador = useRef(0);
+  /** Sobe a cada estado aplicado; uma atualização automática antiga não sobrescreve um mais novo. */
+  const versao = useRef(0);
+
+  const aplicar = useCallback((estado: EstadoCliente | undefined) => {
+    if (!estado) return;
+    versao.current += 1;
+    setDb(estado.db);
+    setSessao(estado.sessao);
+  }, []);
+
+  useEffect(() => {
+    let ativo = true;
+    obterEstado()
+      .then((estado) => {
+        if (ativo) aplicar(estado);
+      })
+      .finally(() => {
+        if (ativo) setCarregando(false);
+      });
+    return () => {
+      ativo = false;
+    };
+  }, [aplicar]);
+
+  // Mantém a tela em dia com o banco: ao voltar para a janela (ex.: depois de editar no Prisma
+  // Studio ou de agir em outra sessão) e a cada 15 segundos enquanto ela está visível.
+  useEffect(() => {
+    let emAndamento = false;
+    const atualizar = () => {
+      if (emAndamento || document.visibilityState !== "visible") return;
+      emAndamento = true;
+      const versaoNoInicio = versao.current;
+      obterEstado()
+        .then((estado) => {
+          if (versao.current === versaoNoInicio) aplicar(estado);
+        })
+        .catch(() => {
+          // Sem conexão momentânea: tenta de novo no próximo ciclo, sem incomodar a tela.
+        })
+        .finally(() => {
+          emAndamento = false;
+        });
+    };
+    const intervalo = window.setInterval(atualizar, 15_000);
+    window.addEventListener("focus", atualizar);
+    document.addEventListener("visibilitychange", atualizar);
+    return () => {
+      window.clearInterval(intervalo);
+      window.removeEventListener("focus", atualizar);
+      document.removeEventListener("visibilitychange", atualizar);
+    };
+  }, [aplicar]);
 
   const notificar = useCallback((mensagem: string, tipo: AvisoTela["tipo"] = "sucesso") => {
     contador.current += 1;
@@ -69,124 +124,111 @@ export function MonitoriaProvider({ children }: { children: ReactNode }) {
     window.setTimeout(() => setAviso((atual) => (atual?.id === id ? null : atual)), 3200);
   }, []);
 
-  const confirmarEstado = useCallback((novo: Db) => {
-    dbRef.current = novo;
-    setDb(novo);
-  }, []);
-
   const executar = useCallback<MonitoriaContexto["executar"]>(
-    (operacao, sucesso) => {
+    async (acao, sucesso) => {
+      setOcupado(true);
       try {
-        const { db: novo, valor } = operacao(dbRef.current);
-        confirmarEstado(novo);
-        if (sucesso) notificar(typeof sucesso === "function" ? sucesso(valor) : sucesso);
-        return valor;
-      } catch (erro) {
-        if (erro instanceof ServiceError) {
-          notificar(erro.message, "erro");
+        const resposta = await acao();
+        if (!resposta.ok) {
+          notificar(resposta.erro, "erro");
           return undefined;
         }
-        throw erro;
-      }
-    },
-    [confirmarEstado, notificar],
-  );
-
-  const executarSimples = useCallback<MonitoriaContexto["executarSimples"]>(
-    (operacao, sucesso) => {
-      try {
-        confirmarEstado(operacao(dbRef.current));
-        if (sucesso) notificar(sucesso);
-        return true;
-      } catch (erro) {
-        if (erro instanceof ServiceError) {
-          notificar(erro.message, "erro");
-          return false;
+        aplicar(resposta.estado);
+        if (sucesso) {
+          notificar(typeof sucesso === "function" ? sucesso(resposta.valor) : sucesso);
         }
-        throw erro;
+        return resposta.valor;
+      } catch (erro) {
+        console.error(erro);
+        notificar("Sem conexão com o servidor. Tente de novo.", "erro");
+        return undefined;
+      } finally {
+        setOcupado(false);
       }
     },
-    [confirmarEstado, notificar],
+    [aplicar, notificar],
   );
 
-  const entrar = useCallback<MonitoriaContexto["entrar"]>((email, perfil) => {
-    try {
-      const usuario = autenticar(dbRef.current, email, perfil);
-      setSessao({ usuarioId: usuario.id, perfil });
+  const entrar = useCallback<MonitoriaContexto["entrar"]>(
+    async (email, senha, perfil) => {
+      const resposta = await entrarAcao(email, senha, perfil);
+      if (!resposta.ok) return resposta.erro;
+      aplicar(resposta.estado);
       return null;
-    } catch (erro) {
-      if (erro instanceof ServiceError) return erro.message;
-      throw erro;
-    }
-  }, []);
+    },
+    [aplicar],
+  );
 
   const cadastrar = useCallback<MonitoriaContexto["cadastrar"]>(
-    (verificacao, pedido) => {
-      try {
-        const { db: novo, valor: criado } = concluirCadastro(dbRef.current, verificacao, pedido);
-        confirmarEstado(novo);
-        setSessao({ usuarioId: criado.id, perfil: "aluno" });
-        notificar(
-          pedido
-            ? "Conta criada! Sua solicitação de monitoria aguarda a análise de um administrador."
-            : "Conta criada! Bem-vindo(a) ao Monitora IC.",
-        );
-        return null;
-      } catch (erro) {
-        if (erro instanceof ServiceError) return erro.message;
-        throw erro;
-      }
+    async (codigo, senha) => {
+      const resposta = await concluirCadastro({ codigo, senha });
+      if (!resposta.ok) return resposta.erro;
+      aplicar(resposta.estado);
+      notificar("Conta criada! Bem-vindo(a) ao Monitora IC.");
+      return null;
     },
-    [confirmarEstado, notificar],
+    [aplicar, notificar],
   );
 
-  const sair = useCallback(() => setSessao(null), []);
+  const sair = useCallback(async () => {
+    const resposta = await sairAcao();
+    if (resposta.ok) aplicar(resposta.estado);
+  }, [aplicar]);
 
-  const trocarPerfil = useCallback<MonitoriaContexto["trocarPerfil"]>((perfil) => {
-    const atual = sessaoRef.current;
-    if (!atual || !perfisDoUsuario(dbRef.current, atual.usuarioId).includes(perfil)) return false;
-    setSessao({ usuarioId: atual.usuarioId, perfil });
-    return true;
-  }, []);
+  const trocarPerfil = useCallback<MonitoriaContexto["trocarPerfil"]>(
+    async (perfil) => {
+      const resposta = await trocarPerfilAcao(perfil);
+      if (!resposta.ok) {
+        notificar(resposta.erro, "erro");
+        return false;
+      }
+      aplicar(resposta.estado);
+      return true;
+    },
+    [aplicar, notificar],
+  );
 
-  // A sessão só vale enquanto a conta estiver ativa e o perfil escolhido ainda for permitido
-  // (ex.: um monitor que perdeu o vínculo, ou um administrador que perdeu o acesso, volta ao login).
+  // O servidor já confere a sessão a cada ação; aqui ela é conferida de novo com os dados
+  // recebidos, para a tela reagir na hora (ex.: monitor que perdeu o vínculo volta ao login).
   const candidato = sessao ? (usuarioPorId(db, sessao.usuarioId) ?? null) : null;
   const sessaoValida =
     sessao !== null &&
     candidato !== null &&
     candidato.ativo &&
-    (sessao.perfil === "aluno" ||
+    ((sessao.perfil === "aluno" && !candidato.admin) ||
       (sessao.perfil === "monitor" && eMonitor(db, candidato.id)) ||
       (sessao.perfil === "admin" && candidato.admin));
   const sessaoEfetiva = sessaoValida ? sessao : null;
   const usuario = sessaoValida ? candidato : null;
+
   const valor = useMemo<MonitoriaContexto>(
     () => ({
       db,
       sessao: sessaoEfetiva,
       usuario,
       aviso,
+      carregando,
+      ocupado,
       entrar,
       cadastrar,
       sair,
       trocarPerfil,
       notificar,
       executar,
-      executarSimples,
     }),
     [
       db,
       sessaoEfetiva,
       usuario,
       aviso,
+      carregando,
+      ocupado,
       entrar,
       cadastrar,
       sair,
       trocarPerfil,
       notificar,
       executar,
-      executarSimples,
     ],
   );
   return <Contexto.Provider value={valor}>{children}</Contexto.Provider>;

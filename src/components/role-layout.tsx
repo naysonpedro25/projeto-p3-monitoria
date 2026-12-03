@@ -6,7 +6,7 @@ import Link from "next/link";
 import {
   ChatText,
   ArrowsLeftRight,
-  ClipboardText,
+  Info,
   MagnifyingGlass,
   Question,
   SquaresFour,
@@ -21,7 +21,7 @@ import { Brand } from "@/components/shared-ui";
 import type { PerfilAcesso } from "@/domain/types";
 import { adminPaths, monitorPaths, studentPaths } from "@/lib/views";
 import { cn } from "@/lib/utils";
-import { disciplinasDoMonitor, perfisDoUsuario, solicitacoesPendentes } from "@/services/selectors";
+import { disciplinasDoMonitor, perfisDoUsuario } from "@/services/selectors";
 import { useMonitoria } from "@/store/monitoria-store";
 
 type NavItem = {
@@ -39,17 +39,15 @@ const navigation: Record<PerfilAcesso, NavItem[]> = {
     { href: "/aluno/nova-duvida", label: "Nova dúvida", short: "Nova", icon: Question },
     { href: "/aluno/duvidas", label: "Minhas dúvidas", short: "Dúvidas", icon: ChatText },
     { href: "/aluno/aulas", label: "Aulas", icon: Users },
-    { href: "/aluno/cargo", label: "Meu cargo", short: "Cargo", icon: UserGear },
   ],
   monitor: [
     { href: "/monitor", label: "Início", icon: SquaresFour },
     { href: "/monitor/fila", label: "Fila", icon: Tray },
     { href: "/monitor/aulas", label: "Aulas", icon: Users },
-    { href: "/monitor/cargo", label: "Meu cargo", short: "Cargo", icon: UserGear },
   ],
   admin: [
     { href: "/admin", label: "Usuários", icon: UsersThree },
-    { href: "/admin/solicitacoes", label: "Solicitações", icon: ClipboardText },
+    { href: "/admin/monitores", label: "Monitores", icon: UserGear },
   ],
 };
 
@@ -60,17 +58,19 @@ const homeByProfile: Record<PerfilAcesso, string> = {
 };
 
 export function RoleLayout({ role, children }: { role: PerfilAcesso; children: ReactNode }) {
-  const { db, sessao, usuario, sair, trocarPerfil } = useMonitoria();
+  const { db, sessao, usuario, carregando, sair, trocarPerfil } = useMonitoria();
   const router = useRouter();
   const pathname = usePathname();
   const authorized = sessao?.perfil === role && usuario !== null;
 
+  // Sem sessão: login. Sessão de outro perfil (ex.: acabou de trocar para monitor): a área dele.
   useEffect(() => {
-    if (!authorized) router.replace("/login");
-  }, [authorized, router]);
+    if (carregando || authorized) return;
+    router.replace(sessao && usuario ? homeByProfile[sessao.perfil] : "/login");
+  }, [carregando, authorized, sessao, usuario, router]);
 
-  const logout = () => {
-    sair();
+  const logout = async () => {
+    await sair();
     router.replace("/login");
   };
 
@@ -83,14 +83,13 @@ export function RoleLayout({ role, children }: { role: PerfilAcesso; children: R
         })()
       : null;
 
+  // A navegação para a área do novo perfil fica com o efeito acima.
   const changeRole = () => {
-    if (!otherRole) return;
-    if (trocarPerfil(otherRole)) router.replace(homeByProfile[otherRole]);
+    if (otherRole) void trocarPerfil(otherRole);
   };
 
   if (!authorized || !usuario) return null;
 
-  const pendingRequests = role === "admin" ? solicitacoesPendentes(db).length : 0;
   const navItems = navigation[role];
   const name = usuario.nome;
   const description =
@@ -168,20 +167,22 @@ export function RoleLayout({ role, children }: { role: PerfilAcesso; children: R
                   <Link href={item.href} aria-current={active ? "page" : undefined}>
                     <Icon size={19} weight={active ? "fill" : "regular"} aria-hidden="true" />
                     {item.label}
-                    {item.href === "/admin/solicitacoes" && pendingRequests > 0 && (
-                      <span
-                        className="ml-auto grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1.5 text-[0.7rem] font-bold tabular-nums text-primary-foreground"
-                        aria-label={`${pendingRequests} pendentes`}
-                      >
-                        {pendingRequests}
-                      </span>
-                    )}
                   </Link>
                 </Button>
               );
             })}
           </nav>
           <div className="space-y-1 border-t border-border pt-4">
+            <Button
+              asChild
+              variant="ghost"
+              className="h-10 w-full justify-start px-3 font-medium text-muted-foreground"
+            >
+              <Link href="/sobre">
+                <Info size={19} weight="regular" aria-hidden="true" />
+                Sobre o projeto
+              </Link>
+            </Button>
             {otherRole && (
               <Button
                 variant="ghost"
@@ -235,11 +236,6 @@ export function RoleLayout({ role, children }: { role: PerfilAcesso; children: R
                 )}
               >
                 <Icon size={20} weight={active ? "fill" : "regular"} aria-hidden="true" />
-                {item.href === "/admin/solicitacoes" && pendingRequests > 0 && (
-                  <span className="absolute -right-0.5 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[0.6rem] font-bold tabular-nums text-primary-foreground">
-                    {pendingRequests}
-                  </span>
-                )}
               </span>
               <span className="block w-full truncate text-center">{item.short ?? item.label}</span>
             </Link>

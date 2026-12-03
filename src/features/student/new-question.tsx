@@ -8,22 +8,27 @@ import {
 } from "@phosphor-icons/react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { CLASSE_SELECT } from "@/components/common/select-field";
+import { TopicoField } from "@/components/common/topico-field";
+import { EditorDescricao } from "@/components/common/editor-descricao";
 import { EmptyState, PageHeader } from "@/components/shared-ui";
 import { nomeCurto } from "@/domain/format";
 import type { Id } from "@/domain/types";
 import type { StudentView } from "@/lib/views";
-import { criarDuvida, resolverPeloAcervo, sugerirAcervo } from "@/services/monitoria";
+import { criarDuvida, resolverPeloAcervo } from "@/actions/duvidas";
+import { sugerirAcervo } from "@/services/monitoria";
 import { nomeDisciplina, nomeTopico, topicosDaDisciplina } from "@/services/selectors";
 import { useSessaoAtiva } from "@/store/monitoria-store";
 
+/** Cabe um trecho de código razoável; o servidor aceita o mesmo limite (src/actions/duvidas.ts). */
+const TAMANHO_MAXIMO_DESCRICAO = 4000;
+
 export function NewQuestion({ setView }: { setView: (view: StudentView) => void }) {
-  const { db, usuario, executar, notificar } = useSessaoAtiva();
+  const { db, executar, notificar, ocupado } = useSessaoAtiva();
   const subjects = db.disciplinas.filter((d) => d.ativa);
   const [subjectId, setSubjectId] = useState<Id>(subjects[0]?.id ?? 0);
   const topics = topicosDaDisciplina(db, subjectId);
-  const [topicId, setTopicId] = useState<Id>(topics[0]?.id ?? 0);
+  const [topicName, setTopicName] = useState("");
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [previewId, setPreviewId] = useState<Id | null>(null);
@@ -35,44 +40,38 @@ export function NewQuestion({ setView }: { setView: (view: StudentView) => void 
       typedEnough
         ? sugerirAcervo(db, {
             disciplinaId: subjectId,
-            topicoId: topicId,
+            topicoNome: topicName,
             texto: `${title} ${description}`,
           })
         : [],
-    [db, subjectId, topicId, title, description, typedEnough],
+    [db, subjectId, topicName, title, description, typedEnough],
   );
 
-  const changeSubject = (id: Id) => {
-    setSubjectId(id);
-    setTopicId(topicosDaDisciplina(db, id)[0]?.id ?? 0);
-  };
-
-  const submit = () => {
-    if (!title.trim() || !description.trim()) {
-      notificar("Preencha o título e a descrição da dúvida.", "erro");
+  const submit = async () => {
+    if (!topicName.trim() || !title.trim() || !description.trim()) {
+      notificar("Preencha o tópico, o título e a descrição da dúvida.", "erro");
       return;
     }
-    const result = executar(
-      (state) =>
-        criarDuvida(state, {
-          alunoId: usuario.id,
+    const result = await executar(
+      () =>
+        criarDuvida({
           disciplinaId: subjectId,
-          topicoId: topicId,
+          topicoNome: topicName,
           titulo: title,
           descricao: description,
           sugestoesExibidas: suggestions,
         }),
       (v) =>
-        v.monitor
-          ? `Dúvida enviada e atribuída ao monitor ${nomeCurto(v.monitor.nome)}.`
+        v.monitorNome
+          ? `Dúvida enviada e atribuída ao monitor ${nomeCurto(v.monitorNome)}.`
           : "Dúvida enviada para a fila geral da disciplina.",
     );
     if (result) setView("duvidas");
   };
 
-  const markSolved = (acervoItemId: Id, similarity: number) => {
-    const ok = executar((state) => resolverPeloAcervo(state, usuario.id, acervoItemId, similarity));
-    if (ok) setSolved(true);
+  const markSolved = async (acervoItemId: Id, similarity: number) => {
+    const resultado = await executar(() => resolverPeloAcervo(acervoItemId, similarity));
+    if (resultado !== undefined) setSolved(true);
   };
 
   if (previewId !== null) {
@@ -114,7 +113,7 @@ export function NewQuestion({ setView }: { setView: (view: StudentView) => void 
                 <ArrowLeft aria-hidden="true" />
                 Voltar à dúvida
               </Button>
-              <Button onClick={() => markSolved(previewId, similarity)}>
+              <Button disabled={ocupado} onClick={() => void markSolved(previewId, similarity)}>
                 <Check aria-hidden="true" />
                 Isso resolveu minha dúvida
               </Button>
@@ -143,7 +142,7 @@ export function NewQuestion({ setView }: { setView: (view: StudentView) => void 
           className="space-y-5"
           onSubmit={(event) => {
             event.preventDefault();
-            submit();
+            void submit();
           }}
         >
           <div className="grid gap-4 sm:grid-cols-2">
@@ -151,7 +150,7 @@ export function NewQuestion({ setView }: { setView: (view: StudentView) => void 
               Disciplina
               <select
                 value={subjectId}
-                onChange={(event) => changeSubject(Number(event.target.value))}
+                onChange={(event) => setSubjectId(Number(event.target.value))}
                 className={CLASSE_SELECT}
               >
                 {subjects.map((d) => (
@@ -161,20 +160,7 @@ export function NewQuestion({ setView }: { setView: (view: StudentView) => void 
                 ))}
               </select>
             </label>
-            <label className="text-sm font-semibold">
-              Tópico
-              <select
-                value={topicId}
-                onChange={(event) => setTopicId(Number(event.target.value))}
-                className={CLASSE_SELECT}
-              >
-                {topics.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.nome}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <TopicoField valor={topicName} aoMudar={setTopicName} topicos={topics} />
           </div>
           <label className="block text-sm font-semibold">
             Título da dúvida
@@ -187,20 +173,21 @@ export function NewQuestion({ setView }: { setView: (view: StudentView) => void 
               placeholder="Resuma sua dúvida em uma frase"
             />
           </label>
-          <label className="block text-sm font-semibold">
-            Descrição
-            <Textarea
-              required
-              maxLength={1500}
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              className="mt-2 min-h-36 font-normal"
-              placeholder="Conte o que tentou e em qual etapa teve dificuldade..."
+          <div>
+            <label className="block text-sm font-semibold" htmlFor="descricao-duvida">
+              Descrição
+            </label>
+            <EditorDescricao
+              id="descricao-duvida"
+              valor={description}
+              aoMudar={setDescription}
+              maxLength={TAMANHO_MAXIMO_DESCRICAO}
+              placeholder="Conte o que tentou e em qual etapa teve dificuldade. Cole o trecho de código com o botão Bloco de código."
             />
-          </label>
+          </div>
           <div className="flex flex-col-reverse gap-3 border-t border-border pt-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs text-muted-foreground">Campos obrigatórios</p>
-            <Button type="submit">
+            <Button type="submit" disabled={ocupado}>
               <PaperPlaneTilt aria-hidden="true" />
               Enviar para monitoria
             </Button>
